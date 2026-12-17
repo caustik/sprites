@@ -1,0 +1,65 @@
+{
+    "SPRITE_META_DATA": {
+        "credits": [
+            { "description": "Created by Aaron (caustik) · APU Software, LLC", "url": "https://apu.software/" },
+            { "description": "Pip & friends artwork · CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/" }
+        ],
+        "badge": "fox",
+        "actions": ["walk", "death"],
+        "flags": ["isCollector", "doFadeOut"],
+        "spawn": [{ "uri": "wish.spi", "spawnX": "5", "spawnY": "-8" }]
+    },
+    "SPRITE_STATE_DEFAULT": { "uri": "pip.png", "cropW": "40", "cropH": "35" },
+
+    "SPRITE_STATE_STAND_RIGHT": { "isChain": "1", "frameDelay": "240" },
+    "SPRITE_STATE_STAND_RIGHT_0": { "cropX": "0", "frameDelay": "320" },
+    "SPRITE_STATE_STAND_RIGHT_1": { "cropX": "40", "frameDelay": "180" },
+    "SPRITE_STATE_STAND_RIGHT_2": { "cropX": "80" },
+    "SPRITE_STATE_STAND_RIGHT_3": { "cropX": "120", "frameDelay": "230" },
+    "SPRITE_STATE_STAND_RIGHT_4": { "cropX": "160", "frameDelay": "260" },
+    "SPRITE_STATE_STAND_RIGHT_5": { "cropX": "200", "frameDelay": "90" },
+    "SPRITE_STATE_STAND_RIGHT_6": { "cropX": "240", "frameDelay": "190" },
+    "SPRITE_STATE_STAND_RIGHT_7": { "cropX": "280", "frameDelay": "250" },
+
+    "SPRITE_STATE_STAND_LEFT": { "isChain": "1", "frameDelay": "240", "flipX": "1" },
+    "SPRITE_STATE_STAND_LEFT_0": { "cropX": "0", "frameDelay": "320" },
+    "SPRITE_STATE_STAND_LEFT_1": { "cropX": "40", "frameDelay": "180" },
+    "SPRITE_STATE_STAND_LEFT_2": { "cropX": "80" },
+    "SPRITE_STATE_STAND_LEFT_3": { "cropX": "120", "frameDelay": "230" },
+    "SPRITE_STATE_STAND_LEFT_4": { "cropX": "160", "frameDelay": "260" },
+    "SPRITE_STATE_STAND_LEFT_5": { "cropX": "200", "frameDelay": "90" },
+    "SPRITE_STATE_STAND_LEFT_6": { "cropX": "240", "frameDelay": "190" },
+    "SPRITE_STATE_STAND_LEFT_7": { "cropX": "280", "frameDelay": "250" },
+
+    "SPRITE_STATE_WALK_RIGHT": { "isChain": "1", "frameDelay": "92", "cropY": "35" },
+    "SPRITE_STATE_WALK_RIGHT_0": { "cropX": "0" },
+    "SPRITE_STATE_WALK_RIGHT_1": { "cropX": "40" },
+    "SPRITE_STATE_WALK_RIGHT_2": { "cropX": "80" },
+    "SPRITE_STATE_WALK_RIGHT_3": { "cropX": "120" },
+    "SPRITE_STATE_WALK_RIGHT_4": { "cropX": "160" },
+    "SPRITE_STATE_WALK_RIGHT_5": { "cropX": "200" },
+    "SPRITE_STATE_WALK_RIGHT_6": { "cropX": "240" },
+    "SPRITE_STATE_WALK_RIGHT_7": { "cropX": "280" },
+
+    "SPRITE_STATE_WALK_LEFT": { "isChain": "1", "frameDelay": "92", "cropY": "35", "flipX": "1" },
+    "SPRITE_STATE_WALK_LEFT_0": { "cropX": "0" },
+    "SPRITE_STATE_WALK_LEFT_1": { "cropX": "40" },
+    "SPRITE_STATE_WALK_LEFT_2": { "cropX": "80" },
+    "SPRITE_STATE_WALK_LEFT_3": { "cropX": "120" },
+    "SPRITE_STATE_WALK_LEFT_4": { "cropX": "160" },
+    "SPRITE_STATE_WALK_LEFT_5": { "cropX": "200" },
+    "SPRITE_STATE_WALK_LEFT_6": { "cropX": "240" },
+    "SPRITE_STATE_WALK_LEFT_7": { "cropX": "280" },
+
+    "SPRITE_STATE_JUMP_RIGHT": { "isChain": "1", "frameDelay": "90", "cropY": "70" },
+    "SPRITE_STATE_JUMP_RIGHT_0": { "cropX": "0" },
+    "SPRITE_STATE_JUMP_RIGHT_1": { "cropX": "40" },
+    "SPRITE_STATE_JUMP_RIGHT_2": { "cropX": "80" },
+    "SPRITE_STATE_JUMP_RIGHT_3": { "cropX": "120" },
+
+    "SPRITE_STATE_JUMP_LEFT": { "isChain": "1", "frameDelay": "90", "cropY": "70", "flipX": "1" },
+    "SPRITE_STATE_JUMP_LEFT_0": { "cropX": "0" },
+    "SPRITE_STATE_JUMP_LEFT_1": { "cropX": "40" },
+    "SPRITE_STATE_JUMP_LEFT_2": { "cropX": "80" },
+    "SPRITE_STATE_JUMP_LEFT_3": { "cropX": "120" }
+}

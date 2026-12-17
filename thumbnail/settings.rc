@@ -1,0 +1,21 @@
+
+#include <windows.h>
+
+1 RT_MANIFEST "settings.manifest"
+
+100 DIALOGEX 0, 0, 296, 182
+STYLE DS_CENTER | DS_SETFONT | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "Sprites"
+FONT 9, "Segoe UI"
+BEGIN
+    CONTROL "File Explorer", 101, "Static", SS_OWNERDRAW, 0, 0, 296, 47
+
+    CHECKBOX "Offer Sprites in &Open with", 102, 15, 58, 267, 12, WS_TABSTOP
+    LTEXT "Your default app stays the same.", -1, 26, 72, 258, 12
+    CHECKBOX "Show &thumbnails", 103, 15, 91, 267, 12, WS_TABSTOP
+    LTEXT "Show a pose from the sprite file in larger views.", -1, 26, 105, 258, 12
+    CHECKBOX "Show per-file &icons", 104, 15, 124, 267, 12, WS_TABSTOP
+    LTEXT "Show a pose or portrait in Details and Small icons.", -1, 26, 138, 258, 12
+
+    DEFPUSHBUTTON "Close", IDOK, 216, 156, 66, 18
+END

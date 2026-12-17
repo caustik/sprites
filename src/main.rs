@@ -1,0 +1,243 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(any(windows, test))]
+mod catalog;
+#[cfg(any(windows, test))]
+mod collection;
+#[cfg(windows)]
+mod desktop;
+mod settings;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;
+#[cfg(any(windows, test))]
+mod visits;
+
+use std::collections::{HashMap, hash_map::Entry};
+use std::env;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use settings::Setting;
+use sprites::{Scene, Sprite, State};
+
+// Keep the opening encounter reproducible in the built-in demo.
+const DEMO_SEED: u64 = 7;
+
+const HELP: &str = "\
+sprites [--demo] [--no-roam] [--state POSE] [--duration-ms N]
+        [--visit-seconds N]
+        [--gravity on|off|mouse] [--edges bounce|wrap-sides|wrap] [FILE.spr | FILE.spi]...
+
+With no paths, show Pip. --demo adds a star to collect, a second fox and a flying wisp.
+Launching again adds to the running scene. Only the first launch sets the time limit,
+gravity, screen edges and visits. --state and --no-roam apply to the new arrivals.
+Click a sprite to control it with the arrows or WASD. Hold Up to lift, press Space to jump,
+or press Down to drop through a ledge. Click away to let it roam again.
+Drag and release to throw. Right-click for controls. Double-click to say goodbye.
+Click the tray fox to pause everyone, add Pip, open packs or exit.
+Turn off Auto move in the tray to keep physics and keyboard control without roaming.
+The tray also controls Always on top and the sprite limit.
+Browse collections to search, invite sprites or add a local folder.
+Drop files onto the library to invite them, or drop folders to add collections.
+Click a preview to invite a sprite or drag it onto the desktop.
+Surprise me invites one guest. Turn on regular visits under Automatic visits.
+--visit-seconds N sets the interval for this session only (0 turns visits off).
+Gravity, edge and visit choices in the menus are saved. Flags override them for this session.
+--no-roam turns off Roam for this group. --state previews a pose until the first drag.
+Gravity pulls down by default. Choose off to coast or mouse to orbit the pointer.
+Edges bounce by default. Choose wrap-sides to keep the floor, or wrap for all edges.
+
+Poses: default, stand, walk, run, fly, jump, destroy.
+Add -left or -right to each pose except default, e.g. --state walk-left.";
+
+#[derive(Default)]
+struct Open {
+    paths: Vec<PathBuf>,
+    pose: Option<String>,
+    demo: bool,
+    no_roam: bool,
+}
+
+struct Cast {
+    sprites: Vec<Sprite>,
+    pose: Option<State>,
+    seed: Option<u64>,
+    origin: Option<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum Pack {
+    Pip,
+    Glint,
+    Wisp,
+    File(PathBuf),
+    Collected(PathBuf, String),
+}
+
+impl Open {
+    fn load(self) -> Result<Cast> {
+        ensure!(!self.demo || self.paths.is_empty(), "use --demo without pack paths");
+        let pose = self.pose.as_deref().map(str::parse).transpose()?;
+        let packs = if self.demo {
+            vec![Pack::Pip, Pack::Glint, Pack::Pip, Pack::Wisp]
+        } else if self.paths.is_empty() {
+            vec![Pack::Pip]
+        } else {
+            self.paths.into_iter().map(Pack::File).collect()
+        };
+        let mut cast = Cast::load(&packs)?;
+        cast.pose = pose;
+        if self.no_roam {
+            cast.seed = None;
+        } else if self.demo {
+            cast.seed = Some(DEMO_SEED);
+        }
+        Ok(cast)
+    }
+}
+
+impl Pack {
+    fn load(&self) -> Result<Sprite> {
+        let (name, definition): (_, &[u8]) = match self {
+            Self::Pip => ("Pip.spr", include_bytes!("../examples/pip.spr")),
+            Self::Glint => ("Glint.spr", include_bytes!("../examples/glint.spr")),
+            Self::Wisp => ("Wisp.spr", include_bytes!("../examples/wisp.spr")),
+            Self::File(path) => return Sprite::load(path),
+            Self::Collected(path, label) => return Sprite::load_from_collection(path, label),
+        };
+        Sprite::embedded(name, definition, |uri| {
+            Ok(match uri {
+                "pip.png" => include_bytes!("../examples/pip.png").to_vec(),
+                "lights.png" => include_bytes!("../examples/lights.png").to_vec(),
+                "wish.spi" => include_bytes!("../examples/wish.spi").to_vec(),
+                _ => bail!("unknown built-in asset {uri}"),
+            })
+        })
+    }
+}
+
+impl Cast {
+    fn load(packs: &[Pack]) -> Result<Self> {
+        ensure!(packs.len() <= Scene::MAX_CHARACTERS, "too many packs in one launch");
+        let mut loaded = HashMap::new();
+        let mut sprites = Vec::with_capacity(packs.len());
+        for pack in packs {
+            let sprite = match loaded.entry(pack) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(pack.load()?),
+            };
+            sprites.push(sprite.clone());
+        }
+        Ok(Self { sprites, pose: None, seed: Some(std::process::id().into()), origin: None })
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = env::args_os().skip(1).peekable();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        if args.next_if(|arg| arg == "--open").is_some() {
+            return desktop::open_files(args.map(PathBuf::from).collect());
+        }
+        // Explorer starts a GUI application. Keep help and diagnostics in the invoking terminal.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+
+    let mut open = Open::default();
+    let mut duration = None;
+    let mut visit_seconds = None;
+    let mut overrides = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            Some("--demo") => open.demo = true,
+            Some("--no-roam") => open.no_roam = true,
+            Some(flag @ ("--gravity" | "--edges")) => {
+                let value = args.next();
+                let setting = value.as_ref().and_then(|v| v.to_str()).and_then(|v| Setting::parse(&flag[2..], v));
+                overrides.push(setting.context(if flag == "--gravity" {
+                    "--gravity needs on, off or mouse"
+                } else {
+                    "--edges needs bounce, wrap-sides or wrap"
+                })?);
+            }
+            Some("--state") => {
+                let value = args.next().context("--state needs a pose")?;
+                open.pose = Some(value.to_str().filter(|s| !s.is_empty()).context("invalid pose")?.to_owned());
+            }
+            Some("--duration-ms") => {
+                let value = args.next().context("--duration-ms needs a number")?;
+                duration = Some(Duration::from_millis(value.to_string_lossy().parse().context("invalid duration")?));
+            }
+            Some("--visit-seconds") => {
+                let value = args.next().context("--visit-seconds needs a number")?;
+                visit_seconds = Some(value.to_string_lossy().parse::<u32>().context("invalid visit interval")?);
+            }
+            Some("--") => {
+                open.paths.extend(args.map(PathBuf::from));
+                break;
+            }
+            Some(flag) if flag.starts_with('-') => bail!("unknown option {flag}\n{HELP}"),
+            _ => open.paths.push(arg.into()),
+        }
+    }
+
+    #[cfg(windows)]
+    return desktop::run(open, duration, &overrides, visit_seconds);
+    #[cfg(not(windows))]
+    {
+        let _ = (open.load()?, duration, overrides, visit_seconds);
+        bail!("the desktop preview currently requires Windows")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sprites::Facing;
+
+    #[test]
+    fn demo_collects_a_star_and_its_heart_disappears() {
+        use sprites::Desktop;
+        let demo = Open { demo: true, ..Open::default() }.load().unwrap().sprites;
+        let mut scene = Scene::new(Desktop::new([[0, 0, 1280, 820]]).unwrap());
+        let mut ids = Vec::new();
+        let mut x = 32;
+        for (index, sprite) in demo.iter().enumerate() {
+            let (width, height) = sprite.dimensions();
+            ids.push(scene.add(sprite, (x, 205 - height as i32), None, Some(DEMO_SEED + index as u64)));
+            x += width as i32 + 16;
+        }
+        let mut heart = false;
+        for tick in 0..250 {
+            scene.advance(Duration::from_millis(16 * tick));
+            heart |= scene.frames().any(|(id, _, _)| !ids.contains(&id));
+        }
+        assert!(heart);
+        assert!(scene.get(ids[1]).is_none());
+        assert_eq!(scene.frames().count(), 3);
+        assert!(scene.frames().all(|(id, _, _)| ids.contains(&id)));
+    }
+
+    #[test]
+    fn embedded_demo_matches_the_pack_and_repeated_paths_share_artwork() {
+        let demo = Open { demo: true, ..Open::default() }.load().unwrap().sprites;
+        assert_eq!(demo.len(), 4);
+        let first_frame = |pack: &Sprite| pack.play(State::Default).sample(Duration::ZERO).unwrap().image;
+        assert!(std::sync::Arc::ptr_eq(&first_frame(&demo[0]), &first_frame(&demo[2])));
+        let copies = Open { paths: vec!["examples/pip.spr".into(), "examples/pip.spr".into()], ..Open::default() }.load().unwrap().sprites;
+        assert!(std::sync::Arc::ptr_eq(&first_frame(&copies[0]), &first_frame(&copies[1])));
+        let walker = demo[0].play(State::Walk(Facing::Right));
+        let first = walker.sample(Duration::ZERO).unwrap();
+        let next = walker.sample(first.remaining.unwrap()).unwrap();
+        assert_ne!(first.image, next.image);
+        let left = copies[0].play(State::Walk(Facing::Left));
+        assert_eq!(*left.sample(Duration::ZERO).unwrap().image, image::imageops::flip_horizontal(first.image.as_ref()));
+    }
+}

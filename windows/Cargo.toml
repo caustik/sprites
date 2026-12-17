@@ -1,0 +1,12 @@
+[package]
+name = "sprites-windows"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition = "2024"
+publish = false
+description = "Windows file handling and native portraits for Sprites"
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }

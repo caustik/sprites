@@ -1,0 +1,23 @@
+Sprites artwork
+Copyright 2026 APU Software, LLC
+
+The original Sprites artwork is licensed under the Creative Commons
+Attribution 4.0 International licence (CC BY 4.0).
+
+https://creativecommons.org/licenses/by/4.0/
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+This covers the artwork in examples/pip.png and examples/lights.png,
+the pixel portraits in windows/src/portrait.rs and thumbnail/src/icon.rs,
+and the original illustrations in examples/showcase.rs. It also covers
+the same artwork when embedded in the application or installer.
+
+Suggested credit
+
+Pip & friends by Aaron (caustik), APU Software, LLC
+https://github.com/caustik/sprites
+CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/
+
+Indicate any changes you make. The code that renders the artwork and
+the example JSON definitions use the software licences in NOTICE.
+This grant does not cover third-party packs or APU Software trademarks.

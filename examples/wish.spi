@@ -1,0 +1,24 @@
+{
+    "SPRITE_META_DATA": {
+        "badge": "heart",
+        "flags": ["disablePhysics", "disableSpriteCollide"],
+        "credits": [
+            { "description": "Created by Aaron (caustik) · APU Software, LLC", "url": "https://apu.software/" },
+            { "description": "Pip & friends artwork · CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/" }
+        ]
+    },
+    "SPRITE_STATE_DEFAULT": {
+        "uri": "lights.png", "cropW": "32", "cropH": "32", "cropY": "64",
+        "isChain": "1", "frameDelay": "70", "autoClose": "1"
+    },
+    "SPRITE_STATE_DEFAULT_0": { "cropX": "0" },
+    "SPRITE_STATE_DEFAULT_1": { "cropX": "32" },
+    "SPRITE_STATE_DEFAULT_2": { "cropX": "64" },
+    "SPRITE_STATE_DEFAULT_3": { "cropX": "96" },
+    "SPRITE_STATE_DEFAULT_4": { "cropX": "128" },
+    "SPRITE_STATE_DEFAULT_5": { "cropX": "160" },
+    "SPRITE_STATE_DEFAULT_6": { "cropX": "192" },
+    "SPRITE_STATE_DEFAULT_7": { "cropX": "224" },
+    "SPRITE_STATE_DEFAULT_8": { "cropX": "256" },
+    "SPRITE_STATE_DEFAULT_9": { "cropX": "288" }
+}

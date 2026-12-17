@@ -1,0 +1,267 @@
+//! Menu choices persist independently. A launch can override one without
+//! changing what the next session will use.
+
+use sprites::{Gravity, ScreenEdges};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Setting {
+    Gravity(Gravity),
+    Edges(ScreenEdges),
+}
+
+impl Setting {
+    // The command line and the settings file share the same vocabulary.
+    const OPTIONS: [(&str, &str, Self); 6] = [
+        ("gravity", "on", Self::Gravity(Gravity::On)),
+        ("gravity", "off", Self::Gravity(Gravity::Off)),
+        ("gravity", "mouse", Self::Gravity(Gravity::Mouse)),
+        ("edges", "bounce", Self::Edges(ScreenEdges::Bounce)),
+        ("edges", "wrap-sides", Self::Edges(ScreenEdges::WrapSides)),
+        ("edges", "wrap", Self::Edges(ScreenEdges::Wrap)),
+    ];
+
+    pub(crate) fn parse(key: &str, value: &str) -> Option<Self> {
+        Self::OPTIONS.iter().find(|(k, v, _)| (*k, *v) == (key, value)).map(|&(_, _, choice)| choice)
+    }
+
+    #[cfg(any(windows, test))]
+    fn apply(self, scene: &mut sprites::Scene) {
+        match self {
+            Self::Gravity(gravity) => scene.set_gravity(gravity),
+            Self::Edges(edges) => scene.set_screen_edges(edges),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) use file::Preferences;
+
+#[cfg(any(windows, test))]
+mod file {
+    use super::Setting;
+    use anyhow::{Context, Result};
+    use serde_json::{Map, Value};
+    use sprites::Scene;
+    use std::fs::{self, File};
+    use std::io::ErrorKind;
+    use std::path::{Path, PathBuf};
+    use tempfile::NamedTempFile;
+
+    pub(crate) struct Preferences {
+        path: Option<PathBuf>,
+        saved: Map<String, Value>,
+    }
+
+    impl Preferences {
+        pub(crate) fn load(path: Option<PathBuf>, scene: &mut Scene, overrides: &[Setting]) -> Self {
+            let mut saved = Map::new();
+            if let Some(path) = &path {
+                match File::open(path) {
+                    Ok(file) => match serde_json::from_reader(file) {
+                        Ok(values) => saved = values,
+                        Err(error) => eprintln!("Ignoring unreadable Sprites settings: {error}"),
+                    },
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => eprintln!("Could not open Sprites settings: {error}"),
+                }
+            }
+            let choices = saved.iter().filter_map(|(key, value)| Setting::parse(key, value.as_str()?));
+            for choice in choices.chain(overrides.iter().copied()) {
+                choice.apply(scene);
+            }
+            if let Some(enabled) = saved.get("autoMove").and_then(Value::as_bool) {
+                scene.set_auto_move(enabled);
+            }
+            if let Some(limit) = saved.get("spriteLimit").and_then(Value::as_u64)
+                && (1..=Scene::MAX_CHARACTERS as u64).contains(&limit)
+            {
+                scene.set_sprite_limit(limit as usize);
+            }
+            Self { path, saved }
+        }
+
+        pub(crate) fn change(&mut self, scene: &mut Scene, choice: Setting) -> Result<()> {
+            choice.apply(scene);
+            let (key, value, _) = Setting::OPTIONS.into_iter().find(|&(_, _, setting)| setting == choice).unwrap();
+            self.save(key, value)
+        }
+
+        pub(crate) fn set_auto_move(&mut self, enabled: bool) -> Result<()> {
+            self.save("autoMove", enabled)
+        }
+
+        pub(crate) fn always_on_top(&self) -> bool {
+            self.saved.get("alwaysOnTop").and_then(Value::as_bool).unwrap_or(true)
+        }
+
+        pub(crate) fn set_always_on_top(&mut self, enabled: bool) -> Result<()> {
+            self.save("alwaysOnTop", enabled)
+        }
+
+        pub(crate) fn set_sprite_limit(&mut self, limit: usize) -> Result<()> {
+            self.save("spriteLimit", limit)
+        }
+
+        pub(crate) fn folders(&self) -> impl Iterator<Item = &Path> {
+            self.saved
+                .get("collections")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+        }
+
+        pub(crate) fn set_folders<'a>(&mut self, folders: impl Iterator<Item = &'a Path>) -> Result<()> {
+            self.save("collections", serde_json::to_value(folders.collect::<Vec<_>>())?)
+        }
+
+        pub(crate) fn visit_seconds(&self) -> u32 {
+            let seconds = self.saved.get("visitSeconds").and_then(Value::as_u64).unwrap_or_default();
+            crate::visits::INTERVALS.into_iter().map(|(_, n)| n).find(|&n| u64::from(n) == seconds).unwrap_or_default()
+        }
+
+        pub(crate) fn set_visit_seconds(&mut self, seconds: u32) -> Result<()> {
+            self.save("visitSeconds", seconds)
+        }
+
+        fn save(&mut self, key: &str, value: impl Into<Value>) -> Result<()> {
+            self.saved.insert(key.to_owned(), value.into());
+            let path = self.path.as_ref().context("No local settings directory is available")?;
+            let directory = path.parent().context("Invalid settings path")?;
+            fs::create_dir_all(directory)?;
+            // Publish only a complete file, even if the process exits during a write.
+            let mut temp = NamedTempFile::new_in(directory)?;
+            serde_json::to_writer_pretty(&mut temp, &self.saved)?;
+            temp.persist(path)?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sprites::{Desktop, Scene};
+    use std::fs;
+
+    fn scene() -> Scene {
+        Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap())
+    }
+
+    #[test]
+    fn only_the_collection_list_is_used_and_launch_overrides_stay_temporary() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let folder = home.path().join("Foxes & 星");
+        fs::create_dir(&folder).unwrap();
+        let other = home.path().join("Classic");
+        let saved = serde_json::json!({"collection": folder, "gravity":"off"}).to_string();
+        fs::write(&path, &saved).unwrap();
+        let mut first = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut first, &[]);
+        assert_eq!(prefs.folders().count(), 0);
+        assert_eq!(prefs.visit_seconds(), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        prefs.set_folders([folder.as_path(), &other].into_iter()).unwrap();
+        prefs.set_visit_seconds(14_400).unwrap();
+        let mut next = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut next, &[Setting::Gravity(Gravity::Mouse)]);
+        assert_eq!(prefs.folders().collect::<Vec<_>>(), [folder.as_path(), &other]);
+        assert_eq!(prefs.visit_seconds(), 14_400);
+        prefs.set_folders([other.as_path()].into_iter()).unwrap();
+        assert!(folder.exists());
+        let mut world = scene();
+        let prefs = Preferences::load(Some(path), &mut world, &[]);
+        assert_eq!(world.gravity(), Gravity::Off);
+        assert_eq!(prefs.folders().collect::<Vec<_>>(), [other.as_path()]);
+        assert_eq!(prefs.visit_seconds(), 14_400);
+    }
+
+    #[test]
+    fn tray_choices_survive_relaunch_without_saving_a_gravity_override() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let mut first = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut first, &[Setting::Gravity(Gravity::Mouse)]);
+        assert!(prefs.always_on_top() && first.auto_move());
+        prefs.set_auto_move(false).unwrap();
+        prefs.set_always_on_top(false).unwrap();
+        prefs.set_sprite_limit(3).unwrap();
+        let mut next = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut next, &[]);
+        assert!(!prefs.always_on_top() && !next.auto_move());
+        assert_eq!(next.gravity(), Gravity::On);
+        assert!(next.can_add(3) && !next.can_add(4));
+        prefs.set_auto_move(true).unwrap();
+        let mut last = scene();
+        let prefs = Preferences::load(Some(path), &mut last, &[]);
+        assert!(last.auto_move() && !prefs.always_on_top());
+        assert_eq!(last.sprite_limit(), 3);
+    }
+
+    #[test]
+    fn malformed_tray_values_never_lock_the_user_out() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        for limit in ["0", "-1", "1.5", "129", "true", "null"] {
+            fs::write(&path, format!(r#"{{"autoMove":0,"spriteLimit":{limit},"alwaysOnTop":"off","gravity":"off"}}"#)).unwrap();
+            let mut world = scene();
+            let prefs = Preferences::load(Some(path.clone()), &mut world, &[]);
+            assert!(prefs.always_on_top() && world.auto_move());
+            assert!(world.can_add(Scene::MAX_CHARACTERS));
+            assert_eq!(world.gravity(), Gravity::Off);
+        }
+    }
+
+    #[test]
+    fn explicit_flags_override_only_this_launch_even_when_the_other_choice_is_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("Sprites/settings.json");
+        let mut first = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut first, &[]);
+        assert!(!path.exists());
+        prefs.change(&mut first, Setting::Gravity(Gravity::Off)).unwrap();
+        prefs.change(&mut first, Setting::Edges(ScreenEdges::Wrap)).unwrap();
+        let mut second = scene();
+        let overrides = [Setting::parse("gravity", "mouse").unwrap()];
+        let mut prefs = Preferences::load(Some(path.clone()), &mut second, &overrides);
+        assert_eq!((second.gravity(), second.screen_edges()), (Gravity::Mouse, ScreenEdges::Wrap));
+        prefs.change(&mut second, Setting::Edges(ScreenEdges::WrapSides)).unwrap();
+        let mut third = scene();
+        Preferences::load(Some(path), &mut third, &[]);
+        assert_eq!((third.gravity(), third.screen_edges()), (Gravity::Off, ScreenEdges::WrapSides));
+    }
+
+    #[test]
+    fn recover_bad_settings_independently_and_keep_unknown_keys() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("settings.json");
+        for (source, gravity) in [
+            ("{", Gravity::On),
+            (r#"{"gravity":"moon","edges":true,"visitSeconds":1,"collections":[42,"relative"]}"#, Gravity::On),
+            (r#"{"gravity":"mouse","edges":"unknown","new":10}"#, Gravity::Mouse),
+        ] {
+            fs::write(&file, source).unwrap();
+            let mut world = scene();
+            let mut prefs = Preferences::load(Some(file.clone()), &mut world, &[]);
+            assert_eq!(prefs.visit_seconds(), 0);
+            assert_eq!(prefs.folders().count(), 0);
+            assert_eq!((world.gravity(), world.screen_edges()), (gravity, ScreenEdges::Bounce));
+            assert_eq!(fs::read_to_string(&file).unwrap(), source);
+            prefs.change(&mut world, Setting::Edges(ScreenEdges::Wrap)).unwrap();
+        }
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved["new"], 10);
+        assert_eq!(saved["edges"], "wrap");
+    }
+
+    #[test]
+    fn unwritable_settings_do_not_disable_the_controls() {
+        let mut world = scene();
+        let mut prefs = Preferences::load(None, &mut world, &[]);
+        assert!(prefs.change(&mut world, Setting::Gravity(Gravity::Off)).is_err());
+        assert_eq!(world.gravity(), Gravity::Off);
+    }
+}

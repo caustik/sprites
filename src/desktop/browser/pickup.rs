@@ -1,0 +1,193 @@
+//! A captured preview is only a temporary layered window. Admission into
+//! the scene happens once, on release, through the normal pack loader.
+
+use super::super::View as SpriteView;
+use super::*;
+use windows_sys::Win32::Foundation::SIZE;
+use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+
+pub(super) struct Pickup {
+    index: usize,
+    pick: Pick,
+    source: RECT,
+    start: POINT,
+    offset: POINT,
+    threshold: SIZE,
+    ghost: Option<SpriteView>,
+}
+
+impl Pickup {
+    fn new(index: usize, pick: Pick, source: RECT, start: POINT, image: &RgbaImage, dpi: i32) -> Option<Self> {
+        let stage = paint::stage(source.right - source.left, source.bottom - source.top, dpi);
+        let local = POINT { x: start.x - source.left, y: start.y - source.top };
+        if unsafe { PtInRect(&stage, local) } == 0 {
+            return None;
+        }
+        let origin = paint::origin(stage, image);
+        let (width, height) = (image.width() as i32, image.height() as i32);
+        let mut offset = POINT { x: local.x - origin.x, y: local.y - origin.y };
+        if !(0..width).contains(&offset.x) || !(0..height).contains(&offset.y) {
+            offset = POINT { x: width / 2, y: height / 2 };
+        }
+        let threshold = unsafe {
+            SIZE { cx: GetSystemMetricsForDpi(SM_CXDRAG, dpi as u32).max(1), cy: GetSystemMetricsForDpi(SM_CYDRAG, dpi as u32).max(1) }
+        };
+        Some(Self { index, pick, source, start, offset, threshold, ghost: None })
+    }
+
+    fn moved(&self, point: POINT) -> bool {
+        self.ghost.is_some() || (point.x - self.start.x).abs() >= self.threshold.cx || (point.y - self.start.y).abs() >= self.threshold.cy
+    }
+
+    fn position(&self, point: POINT) -> (i32, i32) {
+        (point.x - self.offset.x, point.y - self.offset.y)
+    }
+
+    fn follow(&mut self, point: POINT, image: Arc<RgbaImage>) -> Result<()> {
+        let position = self.position(point);
+        let ghost = match &mut self.ghost {
+            Some(ghost) => ghost,
+            None => self.ghost.insert(SpriteView::new(position, &image, WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)?),
+        };
+        ghost.preview(position, image)
+    }
+
+    pub(super) fn animate(&mut self, index: usize, image: &Arc<RgbaImage>) -> Result<()> {
+        if self.index == index
+            && let Some(ghost) = &mut self.ghost
+        {
+            ghost.preview(ghost.position, Arc::clone(image))?;
+        }
+        Ok(())
+    }
+
+    fn release(&self, point: POINT, library: RECT) -> Option<Command> {
+        if !self.moved(point) {
+            return (unsafe { PtInRect(&self.source, point) } != 0).then_some(Command::Invite(self.pick));
+        }
+        (unsafe { PtInRect(&library, point) } == 0).then(|| Command::Place(self.pick, self.position(point)))
+    }
+}
+
+impl View {
+    pub(super) fn lifted(&self) -> Option<usize> {
+        self.pickup.as_ref().filter(|p| p.ghost.is_some()).map(|p| p.index)
+    }
+}
+
+fn pointer(msg: &MSG) -> Result<POINT> {
+    let mut point = POINT { x: msg.lParam as i16 as i32, y: (msg.lParam >> 16) as i16 as i32 };
+    ensure!(unsafe { ClientToScreen(msg.hwnd, &mut point) } != 0, "Could not locate the pointer");
+    Ok(point)
+}
+
+impl Browser {
+    pub(super) fn begin_pickup(&self, msg: &MSG, slot: usize) -> Result<bool> {
+        let point = pointer(msg)?;
+        let mut source = RECT::default();
+        if unsafe { GetWindowRect(msg.hwnd, &mut source) } == 0 {
+            return Ok(false);
+        }
+        let pickup = {
+            let v = self.view.borrow();
+            let Some(index) = v.range().nth(slot).filter(|_| v.room) else { return Ok(false) };
+            let Some(image) = v.tiles.get(&index).and_then(|t| t.image.as_ref()) else { return Ok(false) };
+            Pickup::new(index, v.catalog.cards[index].pick, source, point, image, v.layout.dpi)
+        };
+        let Some(pickup) = pickup else { return Ok(false) };
+        unsafe {
+            SetFocus(msg.hwnd);
+            SetCapture(self.hwnd);
+            if GetCapture() != self.hwnd {
+                return Ok(false);
+            }
+        }
+        self.view.borrow_mut().pickup = Some(pickup);
+        Ok(true)
+    }
+
+    fn redraw_pickup(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, null(), 0);
+            InvalidateRect(self.child(GRID), null(), 0);
+        }
+    }
+
+    pub(super) fn cancel_pickup(&self) {
+        let pickup = self.view.try_borrow_mut().ok().and_then(|mut v| v.pickup.take());
+        if let Some(pickup) = pickup {
+            if let Some(ghost) = pickup.ghost {
+                // Remove the temporary window before returning mouse input.
+                drop(ghost);
+                self.redraw_pickup();
+            }
+            if unsafe { GetCapture() } == self.hwnd {
+                unsafe { ReleaseCapture() };
+            }
+        }
+    }
+
+    pub(super) fn move_pickup(&self, msg: &MSG) -> Result<Option<Command>> {
+        if unsafe { GetCapture() } != self.hwnd {
+            self.cancel_pickup();
+            return Ok(None);
+        }
+        let point = pointer(msg)?;
+        let mut v = self.view.borrow_mut();
+        let View { pickup, tiles, .. } = &mut *v;
+        let Some(pickup) = pickup else { return Ok(None) };
+        if msg.message == WM_LBUTTONUP {
+            let mut bounds = RECT::default();
+            ensure!(unsafe { GetWindowRect(self.hwnd, &mut bounds) } != 0, "Could not locate the library");
+            return Ok(pickup.release(point, bounds));
+        }
+        if pickup.moved(point)
+            && let Some(image) = tiles.get(&pickup.index).and_then(|tile| tile.image.clone())
+        {
+            if pickup.ghost.is_none() {
+                self.redraw_pickup();
+            }
+            pickup.follow(point, image)?;
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PICK: Pick = Pick::Named { collection: 2, entry: 7 };
+
+    #[test]
+    fn a_click_invites_once_and_a_drag_back_to_the_library_cancels() {
+        let library = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let card = RECT { left: 200, top: 100, right: 380, bottom: 280 };
+        let press = POINT { x: 290, y: 160 };
+        let pickup = Pickup::new(0, PICK, card, press, &RgbaImage::new(38, 33), 96).unwrap();
+        let click = POINT { x: press.x + pickup.threshold.cx - 1, ..press };
+        assert_eq!(pickup.release(click, library), Some(Command::Invite(PICK)));
+        assert_eq!(pickup.release(POINT { x: click.x + 1, ..click }, library), None);
+        assert_eq!(pickup.release(POINT { x: 520, y: 160 }, library), None);
+    }
+
+    #[test]
+    fn pickup_keeps_the_grabbed_pixel_even_on_clipped_artwork_and_secondary_displays() {
+        let library = RECT { left: -1000, top: 0, right: 0, bottom: 800 };
+        let target = POINT { x: -1340, y: -660 };
+        for dpi in [96, 144, 192] {
+            let size = px(180, dpi);
+            let card = RECT { left: -900, top: 100, right: -900 + size, bottom: 100 + size };
+            for (width, height) in [(38, 33), (512, 440)] {
+                let image = RgbaImage::new(width, height);
+                let origin = paint::origin(paint::stage(size, size, dpi), &image);
+                let (x, y) = (width as i32 / 2 + 5, height as i32 / 2 - 4);
+                let press = POINT { x: card.left + origin.x + x, y: card.top + origin.y + y };
+                let pickup = Pickup::new(0, PICK, card, press, &image, dpi).unwrap();
+                assert_eq!(pickup.release(target, library), Some(Command::Place(PICK, (target.x - x, target.y - y))));
+                let caption = POINT { y: card.bottom - 10, ..press };
+                assert!(Pickup::new(0, PICK, card, caption, &image, dpi).is_none());
+            }
+        }
+    }
+}
