@@ -29,6 +29,7 @@ impl Entry {
 }
 
 pub(crate) struct Index {
+    canonical_root: Option<PathBuf>,
     pub entries: Vec<Entry>,
     pub skipped: Vec<String>,
 }
@@ -59,6 +60,8 @@ impl Index {
         #[cfg(not(windows))]
         let metadata = root.symlink_metadata()?;
         ensure!(metadata.is_dir() && accessible(&metadata), "Choose a local folder without a link or junction");
+        // Resolve aliases on the scanner thread, after validating the folder. Keep the user's path for labels and settings.
+        let canonical_root = root.canonicalize().ok();
         let mut folders = vec![root.to_owned()];
         let mut entries = Vec::new();
         let mut skipped = Vec::new();
@@ -101,7 +104,7 @@ impl Index {
             }
         }
         skipped.sort();
-        let mut index = Self { entries, skipped };
+        let mut index = Self { canonical_root, entries, skipped };
         index.sort_names(root)?;
         Ok(index)
     }
@@ -136,7 +139,7 @@ impl Collection {
             .into_iter()
             .map(|(name, pack)| Entry { name: name.into(), pack })
             .collect();
-        let index = OnceLock::from(Ok(Index { entries, skipped: Vec::new() }));
+        let index = OnceLock::from(Ok(Index { canonical_root: None, entries, skipped: Vec::new() }));
         Self { folder: None, index: Arc::new(index), shuffle: Shuffle::default() }
     }
 
@@ -227,12 +230,29 @@ impl Library {
         self.collections.iter().filter_map(|c| c.folder.as_deref())
     }
 
+    fn path_key(path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_lowercase())
+    }
+
+    pub(crate) fn nearest_folder(&self, file: &Path) -> Option<&Path> {
+        let file = Self::path_key(file);
+        self.collections
+            .iter()
+            .filter_map(|collection| {
+                let folder = collection.folder.as_deref()?;
+                let root = match collection.index() {
+                    Some(Ok(index)) => index.canonical_root.as_deref().unwrap_or(folder),
+                    _ => folder,
+                };
+                file.starts_with(Self::path_key(root)).then_some(folder)
+            })
+            .max_by_key(|folder| folder.components().count())
+    }
+
     pub(crate) fn add(&mut self, folder: PathBuf) -> Result<usize> {
-        // Compare as paths so mixed separators and a trailing slash don't add a second folder.
-        let key = PathBuf::from(folder.to_string_lossy().to_lowercase());
-        if let Some(id) =
-            self.collections.iter().position(|c| c.folder.as_ref().is_some_and(|p| Path::new(&p.to_string_lossy().to_lowercase()) == key))
-        {
+        let key = Self::path_key(&folder);
+        if let Some(id) = self.collections.iter().position(|c| c.folder.as_deref().is_some_and(|p| Self::path_key(p) == key)) {
             return Ok(id);
         }
         let collection = self.scan(folder)?;
@@ -374,6 +394,7 @@ mod tests {
         let root = home.path().join("Garden");
         let other = root.join("Neighbors/Blue.spr");
         pack(&other);
+        let source = other.canonicalize().unwrap();
         let path = root.join("Star.spr");
         let sheet = root.join("lights.png");
         fs::write(&path, include_bytes!("../examples/glint.spr")).unwrap();
@@ -396,6 +417,7 @@ mod tests {
 
         let away = home.path().join("Away");
         fs::rename(&root, &away).unwrap();
+        assert_eq!(library.nearest_folder(&source), Some(root.as_path()));
         library.refresh(1).unwrap();
         assert!(library.collections[1].index.wait().is_err());
         assert!(library.select(Pick::SurpriseFrom(1)).is_err());

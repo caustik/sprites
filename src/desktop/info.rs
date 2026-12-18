@@ -68,13 +68,7 @@ impl Card {
                 let file = path.to_string_lossy();
                 let file = file.strip_prefix(r"\\?\").unwrap_or(&file);
                 let collection = sprite.collection().map(str::to_owned).unwrap_or_else(|| {
-                    // A file opened directly can belong to several nested collections.
-                    let path = file.to_lowercase();
-                    let folder = library
-                        .folders()
-                        .filter(|p| Path::new(&path).starts_with(p.to_string_lossy().to_lowercase()))
-                        .max_by_key(|p| p.components().count());
-                    folder.map_or_else(|| "Local file".into(), |p| library.label(Some(p)))
+                    library.nearest_folder(path).map_or_else(|| "Local file".into(), |folder| library.label(Some(folder)))
                 });
                 (file.to_owned(), collection)
             }
@@ -262,25 +256,40 @@ mod tests {
     fn a_library_pick_keeps_its_exact_source_and_direct_opens_use_the_nearest_folder() {
         use crate::collection::Pick;
         use std::fs;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::Builder::new().prefix("Sprites collection ").tempdir().unwrap();
         let root = home.path().join("Garden");
         let nested = root.join("Lights");
         fs::create_dir_all(&nested).unwrap();
         let file = nested.join("Star.spr");
         fs::write(&file, include_bytes!("../../examples/wisp.spr")).unwrap();
         fs::write(nested.join("lights.png"), include_bytes!("../../examples/lights.png")).unwrap();
+
+        // Exercise the extended path on every volume and an 8.3 alias where Windows provides one.
+        let mut folders = vec![nested.clone(), nested.canonicalize().unwrap()];
+        let long = wide(&root.to_string_lossy());
+        let mut short = vec![0; long.len()];
+        let len = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        if len > 0 && len + 1 < long.len() {
+            folders.push(Path::new(&String::from_utf16(&short[..len]).unwrap()).join("Lights"));
+        }
+
         let mut library = Library::default();
         let folder = library.add(root).unwrap();
         library.collections()[folder].wait_for_index();
         let invitation = library.select(Pick::Named { collection: folder, entry: 0 }).unwrap();
-        let subfolder = library.add(nested).unwrap();
-        library.collections()[subfolder].wait_for_index();
         let direct = Sprite::load(&file).unwrap();
-        assert_eq!(Card::new(&direct, &library).collection, "Lights");
+        for path in folders {
+            let subfolder = library.add(path.clone()).unwrap();
+            library.collections()[subfolder].wait_for_index();
+            assert_eq!(Card::new(&direct, &library).collection, "Lights", "{}", path.display());
+            library.forget(subfolder);
+        }
         library.forget(folder);
         let invited = invitation.load().unwrap();
         drop(home);
+        assert_eq!(Card::new(&direct, &library).collection, "Local file");
         let card = Card::new(&invited, &library);
         assert_eq!(card.collection, "Garden");
         assert_eq!(card.name, "Star");
