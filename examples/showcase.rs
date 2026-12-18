@@ -176,6 +176,23 @@ impl Canvas {
         }
     }
 
+    fn pointer(&mut self, x: i32, y: i32, highlight: bool) {
+        if highlight {
+            self.disc(x, y, 5, INK);
+            self.disc(x, y, 4, MINT);
+        }
+        for row in 0..14 {
+            self.rect(x + 1, y + 1 + row, 1 + row.min(11), 1, INK);
+        }
+        for row in 0..10 {
+            self.rect(x + 3, y + 4 + row, 1 + row.min(7), 1, 0xfff6eb);
+        }
+        for row in 0..7 {
+            self.rect(x + 5 + row / 2, y + 12 + row, 6, 1, INK);
+            self.rect(x + 6 + row / 2, y + 11 + row, 3, 1, 0xfff6eb);
+        }
+    }
+
     fn draw(&mut self, scene: &Scene) {
         for (_, (x, y), sample) in scene.frames() {
             for (i, j, pixel) in sample.image.enumerate_pixels() {
@@ -211,6 +228,51 @@ fn render(path: &Path, frames: i32, mut draw: impl FnMut(&mut Canvas, i32, Durat
         gif.encode_frame(Frame::from_parts(frame.0, 0, 0, Delay::from_numer_denom_ms(30, 1)))?;
     }
     Ok(())
+}
+
+// The record player slides back in time to catch the passenger.
+fn encore(path: &Path, pip: &Sprite, star: &Sprite, wisp: &Sprite) -> Result<()> {
+    let player = |x| Window { id: 1, solid: true, bounds: [x, 102, x + 182, 190] };
+    let landscape = Window { id: 2, solid: true, bounds: [274, 121, 457, 203] };
+    let start = player(80);
+    let mut scene = Scene::new(layout(&[start, landscape]));
+    let height = pip.dimensions().1 as i32;
+    let base = scene.add(pip, (207, FLOOR - height), None, None);
+    scene.add(pip, (207, start.bounds[1] - height), None, None);
+    let courier = scene.add(wisp, (350, landscape.bounds[1] - wisp.dimensions().1 as i32), None, None);
+    render(path, 176, |frame, tick, now| {
+        scene.advance(now);
+        // Hold Space through the jump so the player can pass the lower fox.
+        if tick == 62 {
+            scene.control(Some((base, Controls { jump: true, ..Default::default() })));
+        }
+        let ease = |from: i32, to: i32| {
+            let t = f64::from((tick - from).clamp(0, to - from)) / f64::from(to - from);
+            (70.0 * t * t * (3.0 - 2.0 * t)).round() as i32
+        };
+        let window = player(start.bounds[0] - ease(20, 34) + ease(71, 81));
+        scene.relayout(layout(&[window, landscape]));
+
+        // Fly a star over to the passenger, then return to the picture frame.
+        if tick >= 96 {
+            let keys = Controls {
+                up: tick < 108,
+                left: (100..120).contains(&tick),
+                right: (124..144).contains(&tick),
+                down: (144..156).contains(&tick),
+                ..Default::default()
+            };
+            scene.control(Some((courier, keys)));
+        }
+        if tick == 125 {
+            scene.add(star, (214, 31), None, None);
+        }
+        frame.window(window, tick);
+        frame.window(landscape, tick);
+        frame.draw(&scene);
+        let reach = (16 - tick).max(tick - 85).clamp(0, 12);
+        frame.pointer(window.bounds[0] + 82 - 15 * reach, 110 + 5 * reach, (18..84).contains(&tick));
+    })
 }
 
 fn ledges(path: &Path, pip: &Sprite, star: &Sprite) -> Result<()> {
@@ -385,18 +447,7 @@ fn mouse(path: &Path, pip: &Sprite, wisp: &Sprite) -> Result<()> {
         scene.set_cursor(Some((x, y)));
         scene.advance(now + Duration::from_millis(30));
         frame.draw(&scene);
-        frame.disc(x, y, 5, INK);
-        frame.disc(x, y, 4, MINT);
-        for row in 0..14 {
-            frame.rect(x + 1, y + 1 + row, 1 + row.min(11), 1, INK);
-        }
-        for row in 0..10 {
-            frame.rect(x + 3, y + 4 + row, 1 + row.min(7), 1, 0xfff6eb);
-        }
-        for row in 0..7 {
-            frame.rect(x + 5 + row / 2, y + 12 + row, 6, 1, INK);
-            frame.rect(x + 6 + row / 2, y + 11 + row, 3, 1, 0xfff6eb);
-        }
+        frame.pointer(x, y, true);
     })
 }
 
@@ -437,6 +488,7 @@ fn main() -> Result<()> {
     let pip = Sprite::load("examples/pip.spr")?;
     let star = Sprite::load("examples/glint.spr")?;
     let wisp = Sprite::load("examples/wisp.spr")?;
+    encore(&folder.join("Encore.gif"), &pip, &star, &wisp)?;
     ledges(&folder.join("Ledges.gif"), &pip, &star)?;
     controls(&folder.join("Controls.gif"), &pip, &star)?;
     stacks(&folder.join("Stacks.gif"), &pip)?;

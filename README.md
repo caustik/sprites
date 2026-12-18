@@ -2,11 +2,17 @@
 
 Sprites puts little pixel characters on your Windows desktop. Drop Pip on a title bar and slide the window out from under him. He'll fall, land on the next window and carry on exploring.
 
+**[Windows x64 downloads and release notes](https://github.com/caustik/sprites/releases)** · [Run from source](#running-from-source)
+
+![A window slides out from under Pip. He lands on another fox, who jumps and tosses him back onto the window. Wisp brings him a star.](docs/Encore.gif)
+
 Created by [Aaron (caustik)](https://github.com/caustik) and released by [APU Software, LLC](https://apu.software/).
 
 ## First run
 
-On x64 Windows, run the [installer](#building-the-installer) to add Sprites to your Start menu. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Sprites`. **Start Sprites when I sign in** is optional and starts off. You can run Setup again to change it.
+Download the `.exe` installer from **Assets** on the latest release.
+
+Run the installer to add Sprites to your Start menu. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Sprites`. **Start Sprites when I sign in** is optional and starts off. You can run Setup again to change it.
 
 For an update, exit Sprites using the tray fox, then run the new installer. Your settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite packs. Signing out and back in can release the DLL if it stays loaded.
 
@@ -182,7 +188,7 @@ The Rust library runs independently of the Windows shell. A `Sprite` shares immu
 
 Two examples render GIFs directly from the simulation without opening desktop windows. Both use new output paths.
 
-- `cargo run --release --example showcase -- <directory>` writes eight GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Watch `Stacks.gif` to see Pip toss a passenger with a jump while a second pair rides a moving window. In `Ledges.gif`, the window slides out from under him. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
+- `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and eight other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 
 On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture the hidden library at three sizes using only the bundled examples.
