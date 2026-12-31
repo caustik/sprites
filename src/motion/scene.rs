@@ -1,5 +1,10 @@
 //! One timeline for all moving characters, independent of presentation and wall time.
 
+mod flight;
+mod network;
+pub use flight::Flight;
+pub use network::{Crossing, Network, Peer};
+
 use super::{Character, Controls, Desktop, Duration, Placement, Point, STEP, Sample, Sprite, State};
 use crate::{Gravity, ScreenEdges, Shape};
 use std::sync::Arc;
@@ -40,14 +45,15 @@ impl Member {
         Arc::ptr_eq(pack, &sprite.0) || (pack.source.is_some() && pack.source == sprite.0.source)
     }
 
-    fn wrap(&mut self, desktop: &Desktop, time: Duration) -> bool {
+    fn crossing(&self, desktop: &Desktop) -> Option<Point> {
         if self.before == self.body.position || !self.body.physics() || self.body.held() {
-            return false;
+            return None;
         }
+        desktop.wrap_offset(self.before, self.body.position, self.body.size)
+    }
+
+    fn enter(&mut self, desktop: &Desktop, time: Duration, Point { x, y }: Point) {
         let target = self.body.position;
-        let Some(Point { x, y }) = desktop.wrap_offset(self.before, target, self.body.size) else {
-            return false;
-        };
         self.before.x += x;
         self.before.y += y;
         self.was_on = None;
@@ -56,7 +62,6 @@ impl Member {
         let grounded = self.body.travel(desktop, Point { x: target.x + x, y: target.y + y });
         self.body.update_pose(desktop, grounded, time);
         self.sample_shape(time);
-        true
     }
 
     pub(super) fn sample_shape(&mut self, time: Duration) {
@@ -201,12 +206,16 @@ impl Scene {
         if body.placement != Placement::Preview {
             body.set_roaming(seed, time);
         }
-        self.serial += 1;
-        let id = Id(self.serial);
+        let id = self.next_id();
         let (shape, next_shape) = body.player.shape(time);
         self.members.push(Member { id, before: body.position, was_on: None, shape, next_shape, swept_x: 0.0..0.0, body, seed });
         self.dirty = true;
         id
+    }
+
+    fn next_id(&mut self) -> Id {
+        self.serial += 1;
+        Id(self.serial)
     }
 
     // Members stay in insertion order, even when a packed group makes simultaneous contacts.
@@ -425,15 +434,20 @@ impl Scene {
 
     /// Advance physics and resolve contacts before exposing the next frame.
     pub fn advance(&mut self, now: Duration) {
+        self.advance_with(now, |scene| {
+            let due = |m: &Member| m.body.deadline(&scene.desktop).is_some_and(|t| t <= scene.tick) || scene.shape_due(m, scene.tick);
+            if scene.dirty || scene.members.iter().any(due) {
+                scene.step(|_, _| false);
+            }
+        });
+    }
+
+    fn advance_with(&mut self, now: Duration, mut step: impl FnMut(&mut Scene)) {
         self.now = now;
         self.tick = self.tick.max(now.saturating_sub(STEP * 32));
         while self.tick + STEP <= now {
             self.tick += STEP;
-            let due = |m: &Member| m.body.deadline(&self.desktop).is_some_and(|t| t <= self.tick) || self.shape_due(m, self.tick);
-            if self.dirty || self.members.iter().any(due) {
-                self.step();
-                self.dirty = false;
-            }
+            step(self);
             self.finish(self.tick);
         }
         self.finish(now);
@@ -448,7 +462,8 @@ impl Scene {
         self.contact_order.sort_unstable_by(|&a, &b| feet(b).total_cmp(&feet(a)).then(a.cmp(&b)));
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, mut depart: impl FnMut(&Member, Point) -> bool) {
+        self.dirty = false;
         let wrapping = self.screen_edges() != ScreenEdges::Bounce;
         for member in &mut self.members {
             member.before = member.body.position;
@@ -468,12 +483,11 @@ impl Scene {
         // that enters on the other side can hit anything there.
         if wrapping {
             for i in 0..self.members.len() {
-                let (previous, tail) = self.members.split_at_mut(i);
-                let (member, following) = tail.split_first_mut().unwrap();
-                if member.wrap(&self.desktop, self.tick) {
-                    for other in previous.iter_mut().chain(following) {
-                        member.collide(other, &self.desktop, self.tick);
-                    }
+                let member = &self.members[i];
+                if let Some(offset) = member.crossing(&self.desktop)
+                    && !depart(member, offset)
+                {
+                    self.enter(i, offset);
                 }
             }
         }
@@ -482,6 +496,15 @@ impl Scene {
             if member.was_on.is_some() && body.support.is_none() && body.next_step.is_none() && body.tangible() {
                 body.update_pose(&self.desktop, body.supported(&self.desktop), self.tick);
             }
+        }
+    }
+
+    fn enter(&mut self, i: usize, offset: Point) {
+        let (previous, tail) = self.members.split_at_mut(i);
+        let (member, following) = tail.split_first_mut().unwrap();
+        member.enter(&self.desktop, self.tick, offset);
+        for other in previous.iter_mut().chain(following) {
+            member.collide(other, &self.desktop, self.tick);
         }
     }
 

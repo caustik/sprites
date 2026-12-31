@@ -58,20 +58,28 @@ def prepare(test):
     def artifacts(command, *args):
         args = ["cargo", command, *options, *args, "--message-format=json-render-diagnostics"]
         output = subprocess.check_output(args, cwd=ROOT, env=env)
-        return [message for message in map(json.loads, output.splitlines()) if message.get("package_id") == app["id"]]
+        return list(map(json.loads, output.splitlines()))
 
     if test:
         subprocess.run(["cargo", "test", *options], cwd=ROOT, env=env, check=True)
         tests = artifacts("test", "--no-run")
-        harness = next(m["executable"] for m in tests if m["reason"] == "compiler-artifact" and m["target"]["name"] == "installer")
+        harness = next(
+            m["executable"] for m in tests
+            if m["reason"] == "compiler-artifact" and m["package_id"] == app["id"] and m["target"]["name"] == "installer"
+        )
 
     # build last because Cargo can replace the release executable when compiling integration tests
-    build = next(m for m in artifacts("build") if m["reason"] == "build-script-executed")
+    releaseMessages = artifacts("build")
+    build = next(m for m in releaseMessages if m["reason"] == "build-script-executed" and m["package_id"] == app["id"])
     payload.mkdir(parents=True, exist_ok=True)
     for name in BINARIES:
         shutil.copyfile(release / name, payload / name)
     shutil.copyfile(Path(build["out_dir"]) / "pip.ico", payload / "pip.ico")
-    writeNotices(metadata["packages"], payload / "Notices.txt")
+
+    # cargo metadata also includes test fixtures, such as the relay's temporary TLS router
+    packages = {p["id"]: p for p in metadata["packages"]}
+    built = {m["package_id"] for m in releaseMessages if m["reason"] == "compiler-artifact"}
+    writeNotices((packages[key] for key in built), payload / "Notices.txt")
 
     # the installer job can run the trial without Cargo, even on a separate machine
     runner = stage / "installer-tests.exe"

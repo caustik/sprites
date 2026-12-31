@@ -275,10 +275,11 @@ pub(super) struct Inbox {
 }
 
 impl Inbox {
-    pub(super) fn start(open: Open) -> Result<Option<(Self, Cast)>> {
+    pub(super) fn start(open: Open, require_new: bool) -> Result<Option<(Self, Cast)>> {
         let startup = Startup::lock()?;
         let owner = unsafe { FindWindowExW(HWND_MESSAGE, null_mut(), CLASS, null()) };
         if !owner.is_null() {
+            ensure!(!require_new, "Sprites is already running on this desktop. Exit Sprites before starting it with --relay.");
             drop(startup);
             open.forward(owner)?;
             return Ok(None);
@@ -469,7 +470,8 @@ mod tests {
                 thread::spawn(move || {
                     start.wait();
                     let open = Open { pose: Some("walk-left".into()), no_roam: true, ..Default::default() };
-                    let Some((inbox, first)) = Inbox::start(open).unwrap() else { return false };
+                    let Some((inbox, first)) = Inbox::start(open, false).unwrap() else { return false };
+                    assert!(Inbox::start(Open::default(), true).is_err());
                     let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
                     scene.set_gravity(Gravity::Off);
                     scene.set_screen_edges(ScreenEdges::WrapSides);

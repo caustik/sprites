@@ -20,14 +20,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use settings::Setting;
-use sprites::{Scene, Sprite, State};
+use sprites::{Original, Scene, Sprite, State};
 
 // Keep the opening encounter reproducible in the built-in demo.
 const DEMO_SEED: u64 = 7;
 
 const HELP: &str = "\
 sprites [--demo] [--no-roam] [--state POSE] [--duration-ms N]
-        [--visit-seconds N]
+        [--visit-seconds N] [--relay ADDRESS]
         [--gravity on|off|mouse] [--edges bounce|wrap-sides|wrap] [FILE.spr | FILE.spi]...
 
 With no paths, show Pip. --demo adds a star to collect, a second fox and a flying wisp.
@@ -43,6 +43,9 @@ Browse collections to search, invite sprites or add a local folder.
 Drop files onto the library to invite them, or drop folders to add collections.
 Click a preview to invite a sprite or drag it onto the desktop.
 Surprise me invites one guest. Turn on regular visits under Automatic visits.
+Setup and the tray save the public network choice. Without a choice, Sprites starts offline.
+--relay ADDRESS connects to a specific relay on startup for this session only.
+Use 127.0.0.1:7171 locally or wss://host/v2 for a hosted relay.
 --visit-seconds N sets the interval for this session only (0 turns visits off).
 Gravity, edge and visit choices in the menus are saved. Flags override them for this session.
 --no-roam turns off Roam for this group. --state previews a pose until the first drag.
@@ -100,21 +103,13 @@ impl Open {
 
 impl Pack {
     fn load(&self) -> Result<Sprite> {
-        let (name, definition): (_, &[u8]) = match self {
-            Self::Pip => ("Pip.spr", include_bytes!("../examples/pip.spr")),
-            Self::Glint => ("Glint.spr", include_bytes!("../examples/glint.spr")),
-            Self::Wisp => ("Wisp.spr", include_bytes!("../examples/wisp.spr")),
-            Self::File(path) => return Sprite::load(path),
-            Self::Collected(path, label) => return Sprite::load_from_collection(path, label),
-        };
-        Sprite::embedded(name, definition, |uri| {
-            Ok(match uri {
-                "pip.png" => include_bytes!("../examples/pip.png").to_vec(),
-                "lights.png" => include_bytes!("../examples/lights.png").to_vec(),
-                "wish.spi" => include_bytes!("../examples/wish.spi").to_vec(),
-                _ => bail!("unknown built-in asset {uri}"),
-            })
-        })
+        match self {
+            Self::Pip => Original::Pip.load(),
+            Self::Glint => Original::Glint.load(),
+            Self::Wisp => Original::Wisp.load(),
+            Self::File(path) => Sprite::load(path),
+            Self::Collected(path, label) => Sprite::load_from_collection(path, label),
+        }
     }
 }
 
@@ -139,6 +134,20 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        if args.next_if(|arg| arg == "--setup-network").is_some() {
+            let path = settings::Preferences::local_path().context("No local settings directory is available")?;
+            ensure!(args.len() <= 1, "Unexpected setup argument");
+            let choice = match args.next() {
+                None => None,
+                Some(value) if value == "1" || value == "0" => Some(value == "1"),
+                _ => bail!("Invalid network choice"),
+            };
+            let saved = settings::Preferences::setup_network(path, choice)?;
+            if choice.is_none() {
+                print!("{}", saved.map_or("unset", |enabled| if enabled { "1" } else { "0" }));
+            }
+            return Ok(());
+        }
         if args.next_if(|arg| arg == "--open").is_some() {
             return desktop::open_files(args.map(PathBuf::from).collect());
         }
@@ -149,6 +158,7 @@ fn main() -> Result<()> {
     let mut open = Open::default();
     let mut duration = None;
     let mut visit_seconds = None;
+    let mut relay = None;
     let mut overrides = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -158,6 +168,10 @@ fn main() -> Result<()> {
             }
             Some("--demo") => open.demo = true,
             Some("--no-roam") => open.no_roam = true,
+            Some("--relay") => {
+                let value = args.next().context("--relay needs a loopback address and port or wss://host/v2")?;
+                relay = Some(value.into_string().ok().context("invalid relay address")?);
+            }
             Some(flag @ ("--gravity" | "--edges")) => {
                 let value = args.next();
                 let setting = value.as_ref().and_then(|v| v.to_str()).and_then(|v| Setting::parse(&flag[2..], v));
@@ -189,10 +203,10 @@ fn main() -> Result<()> {
     }
 
     #[cfg(windows)]
-    return desktop::run(open, duration, &overrides, visit_seconds);
+    return desktop::run(open, duration, &overrides, visit_seconds, relay.as_deref().map(str::parse).transpose()?);
     #[cfg(not(windows))]
     {
-        let _ = (open.load()?, duration, overrides, visit_seconds);
+        let _ = (open.load()?, duration, overrides, visit_seconds, relay);
         bail!("the desktop preview currently requires Windows")
     }
 }

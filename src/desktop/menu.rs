@@ -1,5 +1,6 @@
 //! Both native menus read the scene at the instant they open.
 
+use super::{Connection, Endpoint, tray};
 use crate::Pack;
 use crate::collection::Pick;
 use crate::settings::Setting;
@@ -25,6 +26,8 @@ pub(super) enum Command {
     Info(Id),
     Setting(Setting),
     Pause,
+    Offline,
+    Relay,
     AutoMove(bool),
     AlwaysOnTop(bool),
     SpriteLimit(usize),
@@ -65,7 +68,15 @@ impl Menu {
         Ok(Self { handle, commands: Vec::new() })
     }
 
-    fn new(scene: &Scene, target: Option<Id>, paused: bool, visit_seconds: u32, always_on_top: bool) -> io::Result<Self> {
+    fn new(
+        scene: &Scene,
+        target: Option<Id>,
+        paused: bool,
+        visit_seconds: u32,
+        always_on_top: bool,
+        connection: Connection,
+        relay: Option<&Endpoint>,
+    ) -> io::Result<Self> {
         let mut menu = Self::empty()?;
         if let Some(id) = target {
             menu.item("Sprite &info…", Command::Info(id), false, true)?;
@@ -116,6 +127,21 @@ impl Menu {
                 let unit = if visit_seconds == 1 { "second" } else { "seconds" };
                 note(visits, &format!("Every {visit_seconds} {unit} this session"))?;
             }
+            let selected = match connection {
+                Connection::Offline => Command::Offline,
+                Connection::Connecting | Connection::Online(_) => Command::Relay,
+            };
+            let label = match relay {
+                None => "O&nline",
+                Some(endpoint) if endpoint.hosted() => "&Hosted relay",
+                Some(_) => "&Local relay",
+            };
+            menu.choices(
+                &tray::caption("&Network", connection),
+                selected,
+                |command| command,
+                &[("&Offline", Command::Offline), (label, Command::Relay)],
+            )?;
             menu.separator()?;
             menu.item("&File Explorer…", Command::Explorer, false, true)?;
             menu.item("E&xit Sprites", Command::Quit, false, true)?;
@@ -213,8 +239,22 @@ fn append(menu: HMENU, flags: u32, id: usize, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn show(world: &super::World, target: Option<Id>, owner: HWND, point: POINT) -> io::Result<Option<Command>> {
-    let menu = Menu::new(&world.scene, target, world.playback.paused(), world.playback.visits.seconds(), world.always_on_top)?;
+pub(super) fn show(
+    world: &super::World,
+    target: Option<Id>,
+    owner: HWND,
+    point: POINT,
+    relay: Option<&Endpoint>,
+) -> io::Result<Option<Command>> {
+    let menu = Menu::new(
+        &world.client.scene,
+        target,
+        world.playback.paused(),
+        world.playback.visits.seconds(),
+        world.always_on_top,
+        world.client.connection(),
+        relay,
+    )?;
     let mut flags = TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY;
     if target.is_none() {
         // A notification-area menu needs a foreground owner to dismiss on an outside click.
@@ -309,11 +349,45 @@ mod tests {
     use sprites::{Desktop, Sprite};
 
     impl Menu {
+        fn command_id(&self, command: Command) -> u32 {
+            self.commands.iter().position(|c| *c == command).unwrap() as u32 + 1
+        }
+
         fn flags(&self, command: Command) -> u32 {
-            let index = self.commands.iter().position(|c| *c == command).unwrap();
-            let state = unsafe { GetMenuState(self.handle, index as u32 + 1, MF_BYCOMMAND) };
+            let state = unsafe { GetMenuState(self.handle, self.command_id(command), MF_BYCOMMAND) };
             assert_ne!(state, u32::MAX);
             state
+        }
+    }
+
+    #[test]
+    fn the_network_menu_distinguishes_the_public_network_from_session_overrides() {
+        let scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
+        let local = "127.0.0.1:7171".parse().unwrap();
+        let hosted = "wss://relay.example/v2".parse().unwrap();
+        for (relay, label) in [(None, "Online"), (Some(&local), "Local relay"), (Some(&hosted), "Hosted relay")] {
+            let tray = Menu::new(&scene, None, false, 0, true, Connection::Offline, relay).unwrap();
+            let mut text = [0; 64];
+            let len =
+                unsafe { GetMenuStringW(tray.handle, tray.command_id(Command::Relay), text.as_mut_ptr(), text.len() as i32, MF_BYCOMMAND) };
+            assert_eq!(String::from_utf16_lossy(&text[..len as usize]).replace('&', ""), label);
+        }
+    }
+
+    #[test]
+    fn the_tray_shows_one_network_choice_and_character_menus_stay_local() {
+        let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
+        let id = scene.add(&Pack::Pip.load().unwrap(), (20, 100), None, None);
+        for (connection, selected) in
+            [(Connection::Offline, Command::Offline), (Connection::Connecting, Command::Relay), (Connection::Online(2), Command::Relay)]
+        {
+            let tray = Menu::new(&scene, None, false, 0, true, connection, None).unwrap();
+            let menu = Menu::new(&scene, Some(id), false, 0, true, connection, None).unwrap();
+            for choice in [Command::Offline, Command::Relay] {
+                assert_eq!(tray.flags(choice) & MF_CHECKED != 0, choice == selected);
+                assert_eq!(tray.flags(choice) & MF_GRAYED, 0);
+                assert!(!menu.commands.contains(&choice));
+            }
         }
     }
 
@@ -323,7 +397,7 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let id = scene.add(&pack, (20, 100), None, None);
         for (paused, label) in [(false, "Pause all"), (true, "Resume all")] {
-            let menu = Menu::new(&scene, None, paused, 0, true).unwrap();
+            let menu = Menu::new(&scene, None, paused, 0, true, Connection::Offline, None).unwrap();
             assert_eq!(menu.commands.first(), Some(&Command::Pause));
             assert!(menu.commands.contains(&Command::Browse));
             assert!(menu.commands.contains(&Command::Explorer));
@@ -346,11 +420,11 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let first = scene.add(&Pack::Pip.load().unwrap(), (10, 50), None, None);
         let local = scene.add(&Sprite::load("examples/pip.spr").unwrap(), (80, 50), None, None);
-        let menu = Menu::new(&scene, Some(first), false, 0, true).unwrap();
+        let menu = Menu::new(&scene, Some(first), false, 0, true, Connection::Offline, None).unwrap();
         assert_eq!(menu.flags(Command::Info(first)) & MF_GRAYED, 0);
         assert_ne!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
         scene.add(&Pack::Pip.load().unwrap(), (150, 50), None, None);
-        let menu = Menu::new(&scene, Some(first), false, 0, true).unwrap();
+        let menu = Menu::new(&scene, Some(first), false, 0, true, Connection::Offline, None).unwrap();
         assert_eq!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
         assert_eq!(scene.count_type(first), 2);
         scene.remove_type(first);
@@ -365,7 +439,7 @@ mod tests {
         for (auto_move, top, limit) in [(false, true, 1), (true, false, 10), (false, false, 7)] {
             scene.set_auto_move(auto_move);
             scene.set_sprite_limit(limit);
-            let menu = Menu::new(&scene, None, false, 0, top).unwrap();
+            let menu = Menu::new(&scene, None, false, 0, top, Connection::Offline, None).unwrap();
             let checked = |cmd| {
                 let flags = menu.flags(cmd);
                 assert_eq!(flags & MF_GRAYED, 0);
@@ -379,7 +453,7 @@ mod tests {
                     assert_eq!(checked(cmd), value == limit);
                 }
             }
-            let character = Menu::new(&scene, Some(id), false, 0, top).unwrap();
+            let character = Menu::new(&scene, Some(id), false, 0, top, Connection::Offline, None).unwrap();
             let flags = character.flags(Command::Apply(id, Action::Roam));
             assert_eq!(flags & (MF_GRAYED | MF_CHECKED), MF_CHECKED);
             assert!(
@@ -415,7 +489,7 @@ mod tests {
             scene.set_gravity(gravity);
             scene.set_screen_edges(edges);
             for target in [Some(first), Some(second), None] {
-                let menu = Menu::new(&scene, target, false, 0, true).unwrap();
+                let menu = Menu::new(&scene, target, false, 0, true, Connection::Offline, None).unwrap();
                 let mut checked = Vec::new();
                 for &command in &menu.commands {
                     if let Command::Setting(setting) = command {
@@ -437,7 +511,7 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let id = scene.add(&sprite, (32, 447), None, Some(5));
         for pinned in [false, true] {
-            let menu = Menu::new(&scene, Some(id), false, 0, true).unwrap();
+            let menu = Menu::new(&scene, Some(id), false, 0, true, Connection::Offline, None).unwrap();
             assert!(!menu.commands.contains(&Command::Explorer));
             let flags = |action| menu.flags(Command::Apply(id, action));
             assert_eq!(flags(Action::Physics) & MF_CHECKED == 0, pinned);

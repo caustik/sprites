@@ -154,6 +154,7 @@ fn exercise(trial: &Trial, payload: &Path, job: HANDLE) -> Result<()> {
     let link = menu.join("Sprites.lnk");
     let exe = folder.join("sprites.exe");
     let remove = folder.join("Uninstall.exe");
+    let settings = trial.root.join("Sprites/settings.json");
     let startup = format!("\"{}\"", exe.display());
     fs::create_dir_all(&menu)?;
     let previous = trial.build(payload, "0.0.0")?;
@@ -166,6 +167,7 @@ fn exercise(trial: &Trial, payload: &Path, job: HANDLE) -> Result<()> {
     assert_eq!(fs::read_to_string(&exe)?, "another copy");
     fs::remove_file(&exe)?;
     run(&previous, &[], 0)?;
+    assert!(!settings.exists());
     assert_eq!(trial.get(APP, "InstallLocation")?.as_deref(), folder.to_str());
     assert_eq!(trial.get(APP, "UninstallString")?, Some(format!("\"{}\"", remove.display())));
     assert_eq!(trial.get(APP, "DisplayVersion")?.as_deref(), Some("0.0.0"));
@@ -174,7 +176,12 @@ fn exercise(trial: &Trial, payload: &Path, job: HANDLE) -> Result<()> {
         ensure!(fs::read(folder.join(file))? == fs::read(payload.join(file))?, "Wrong installed file: {file}");
     }
     assert_eq!(shortcut(&link, None)?, exe);
+    // A silent upgrade leaves an existing choice alone, even with other setup switches.
+    fs::create_dir_all(settings.parent().unwrap())?;
+    let online = r#"{"online":true,"gravity":"off","other":37}"#;
+    fs::write(&settings, online)?;
     run(&previous, &["/STARTUP=1"], 0)?;
+    assert_eq!(fs::read_to_string(&settings)?, online);
     assert_eq!(trial.get(RUN, STARTUP)?.as_ref(), Some(&startup));
 
     let setup = trial.build(payload, VERSION)?;
@@ -200,8 +207,12 @@ fn exercise(trial: &Trial, payload: &Path, job: HANDLE) -> Result<()> {
     ensure!(fs::read(&exe)? == fs::read(payload.join("sprites.exe"))?, "Upgrade did not refresh Sprites");
     assert_eq!(trial.get(APP, "DisplayVersion")?.as_deref(), Some(VERSION));
     assert_eq!(trial.get(RUN, STARTUP)?.as_ref(), Some(&startup));
+    assert_eq!(fs::read_to_string(&settings)?, online);
     run(&previous, &[], 2)?;
+    let offline = r#"{"online":false,"other":37}"#;
+    fs::write(&settings, offline)?;
     run(&setup, &["/STARTUP=0"], 0)?;
+    assert_eq!(fs::read_to_string(&settings)?, offline);
     assert_eq!(trial.get(RUN, STARTUP)?, None);
     run(&setup, &["/STARTUP=1"], 0)?;
     uninstall(job, &remove)?;
@@ -219,5 +230,6 @@ fn exercise(trial: &Trial, payload: &Path, job: HANDLE) -> Result<()> {
     assert_eq!(trial.get(RUN, STARTUP)?.as_deref(), Some("another copy"));
     assert_eq!(shortcut(&link, None)?, setup);
     assert!(!exe.exists());
+    assert_eq!(fs::read_to_string(&settings)?, offline);
     Ok(())
 }

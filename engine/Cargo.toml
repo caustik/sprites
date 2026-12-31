@@ -1,0 +1,19 @@
+[package]
+name = "sprites-engine"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition = "2024"
+publish = false
+description = "Portable Sprites artwork, animation and physics"
+
+[lib]
+name = "sprites"
+path = "../src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+fastrand = "2"
+image = { workspace = true, features = ["bmp", "gif", "png"] }
+serde.workspace = true
+serde_json = "1"

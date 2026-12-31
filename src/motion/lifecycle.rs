@@ -45,6 +45,7 @@ impl Character {
         let duration = if self.player.sprite.clips.contains_key(&pose) {
             self.select(pose, now);
             self.player.started = now;
+            self.player.phase = Duration::ZERO;
             self.player.clip.duration()
         } else if fade {
             FADE
@@ -58,7 +59,7 @@ impl Character {
         if let Some(exit) = &self.exit {
             return Some(exit.end);
         }
-        self.player.clip.once.then(|| self.player.started + self.player.clip.duration())
+        self.player.clip.once.then(|| self.player.started + self.player.clip.duration().saturating_sub(self.player.phase))
     }
 
     pub(super) fn center(&self) -> Point {

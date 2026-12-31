@@ -35,6 +35,8 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 APU Software, LLC"
 Var MenuLink
 Var Owner
 Var PreviousVersion
+Var Network
+Var NetworkBox
 Var Startup
 Var StartupBox
 Var Launch
@@ -115,6 +117,16 @@ Function .onInit
 FunctionEnd
 
 Function Options
+    ; Only the interactive page reads the preference. Use the bundled executable
+    ; so a first install and an update both understand the current settings file.
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\sprites.exe" "${PAYLOAD}\sprites.exe"
+    nsExec::ExecToStack '"$PLUGINSDIR\sprites.exe" --setup-network'
+    Pop $0
+    Pop $Network
+    ${If} $0 != 0
+        StrCpy $Network ""
+    ${EndIf}
     !insertmacro MUI_HEADER_TEXT "Sprites ${VERSION}" "Desktop companions for this Windows account"
     nsDialogs::Create 1018
     Pop $0
@@ -135,26 +147,48 @@ Function Options
     CreateFont $2 "Segoe UI" 12 700
     SetCtlColors $0 "423295" "transparent"
     SendMessage $0 ${WM_SETFONT} $2 1
-    ${NSD_CreateLabel} 5u 20u 285u 25u "$1"
+    ${NSD_CreateLabel} 5u 20u 285u 21u "$1"
     Pop $0
-    ${NSD_CreateCheckbox} 5u 51u 285u 13u "Start Sprites when I sign in"
+    ${NSD_CreateCheckbox} 5u 44u 285u 13u "Join the public Sprites network"
+    Pop $NetworkBox
+    StrCpy $1 "Anyone online can throw Pip and friends onto your desktop.$\r$\nYour own sprite files stay on this PC."
+    ${If} $Network == "unset"
+        ${If} $PreviousVersion == ""
+            ${NSD_Check} $NetworkBox
+        ${EndIf}
+    ${ElseIf} $Network == "0"
+    ${OrIf} $Network == "1"
+        ${NSD_SetState} $NetworkBox $Network
+    ${Else}
+        StrCpy $Network ""
+        EnableWindow $NetworkBox 0
+        StrCpy $1 "Setup couldn't read your settings. Choose Network from the tray after opening Sprites."
+    ${EndIf}
+    ${NSD_CreateLabel} 17u 58u 273u 21u "$1"
+    Pop $0
+    ${NSD_CreateCheckbox} 5u 81u 285u 13u "Start Sprites when I sign in"
     Pop $StartupBox
     ${If} $Startup == -1
         EnableWindow $StartupBox 0
     ${Else}
         ${NSD_SetState} $StartupBox $Startup
     ${EndIf}
-    ${NSD_CreateCheckbox} 5u 70u 285u 13u "Open Sprites when setup finishes"
+    ${NSD_CreateCheckbox} 5u 97u 285u 13u "Open Sprites when setup finishes"
     Pop $LaunchBox
-    ${NSD_Check} $LaunchBox
-    ${NSD_CreateLabel} 5u 98u 285u 25u "Click the fox by the clock to browse characters or turn on File Explorer previews."
+    ${If} $Network != ""
+        ${NSD_Check} $LaunchBox
+    ${EndIf}
+    ${NSD_CreateLabel} 5u 114u 285u 11u "Click the fox by the clock to browse characters or go offline."
     Pop $0
-    ${NSD_CreateLabel} 5u 126u 285u 12u "Created by Aaron (caustik)"
+    ${NSD_CreateLabel} 5u 127u 285u 11u "Created by Aaron (caustik)"
     Pop $0
     nsDialogs::Show
 FunctionEnd
 
 Function SaveOptions
+    ${If} $Network != ""
+        ${NSD_GetState} $NetworkBox $Network
+    ${EndIf}
     ${If} $Startup != -1
         ${NSD_GetState} $StartupBox $Startup
     ${EndIf}
@@ -254,6 +288,22 @@ Section "Sprites"
         DeleteRegValue HKCU "${RUN_KEY}" "${RUN_NAME}"
     ${EndIf}
     IfErrors undoRegistration
+    ; Silent setup never visits SaveOptions. Leave both saved choices and
+    ; missing settings untouched, including during a silent upgrade.
+    ${If} $Network != ""
+        ExecWait '"$INSTDIR\sprites.exe" --setup-network $Network' $1
+        ${If} ${Errors}
+        ${OrIf} $1 != 0
+            ${If} $Startup == 1
+            ${AndIf} $0 == ""
+                DeleteRegValue HKCU "${RUN_KEY}" "${RUN_NAME}"
+            ${ElseIf} $Startup == 0
+            ${AndIf} $0 == '"$INSTDIR\sprites.exe"'
+                WriteRegStr HKCU "${RUN_KEY}" "${RUN_NAME}" $0
+            ${EndIf}
+            Goto undoRegistration
+        ${EndIf}
+    ${EndIf}
     !insertmacro Payload Discard
     RMDir "$Stage"
     ${If} $Launch == 1

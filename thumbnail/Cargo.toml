@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
-sprites = { path = ".." }
+sprites.workspace = true
 sprites-windows = { path = "../windows" }
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = [

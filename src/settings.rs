@@ -53,18 +53,42 @@ mod file {
     }
 
     impl Preferences {
-        pub(crate) fn load(path: Option<PathBuf>, scene: &mut Scene, overrides: &[Setting]) -> Self {
-            let mut saved = Map::new();
-            if let Some(path) = &path {
-                match File::open(path) {
-                    Ok(file) => match serde_json::from_reader(file) {
-                        Ok(values) => saved = values,
-                        Err(error) => eprintln!("Ignoring unreadable Sprites settings: {error}"),
-                    },
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => eprintln!("Could not open Sprites settings: {error}"),
-                }
+        #[cfg(windows)]
+        pub(crate) fn local_path() -> Option<PathBuf> {
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|dir| dir.is_absolute()).map(|dir| dir.join("Sprites/settings.json"))
+        }
+
+        fn read(path: &Path) -> Result<Map<String, Value>> {
+            match File::open(path) {
+                Ok(file) => Ok(serde_json::from_reader(file)?),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
+                Err(error) => Err(error.into()),
             }
+        }
+
+        // Setup uses the same settings and atomic writer as the tray, without
+        // creating a desktop or connecting. Never replace an unreadable file.
+        pub(crate) fn setup_network(path: PathBuf, choice: Option<bool>) -> Result<Option<bool>> {
+            let saved = Self::read(&path)?;
+            let mut prefs = Self { path: Some(path), saved };
+            if let Some(enabled) = choice
+                && prefs.online() != choice
+            {
+                prefs.set_online(enabled)?;
+            }
+            Ok(prefs.online())
+        }
+
+        pub(crate) fn load(path: Option<PathBuf>, scene: &mut Scene, overrides: &[Setting]) -> Self {
+            let saved = path
+                .as_deref()
+                .map(Self::read)
+                .transpose()
+                .unwrap_or_else(|error| {
+                    eprintln!("Ignoring unreadable Sprites settings: {error}");
+                    None
+                })
+                .unwrap_or_default();
             let choices = saved.iter().filter_map(|(key, value)| Setting::parse(key, value.as_str()?));
             for choice in choices.chain(overrides.iter().copied()) {
                 choice.apply(scene);
@@ -84,6 +108,14 @@ mod file {
             choice.apply(scene);
             let (key, value, _) = Setting::OPTIONS.into_iter().find(|&(_, _, setting)| setting == choice).unwrap();
             self.save(key, value)
+        }
+
+        pub(crate) fn online(&self) -> Option<bool> {
+            self.saved.get("online").map(|value| value.as_bool().unwrap_or(false))
+        }
+
+        pub(crate) fn set_online(&mut self, enabled: bool) -> Result<()> {
+            self.save("online", enabled)
         }
 
         pub(crate) fn set_auto_move(&mut self, enabled: bool) -> Result<()> {
@@ -199,6 +231,37 @@ mod tests {
         let prefs = Preferences::load(Some(path), &mut last, &[]);
         assert!(last.auto_move() && !prefs.always_on_top());
         assert_eq!(last.sprite_limit(), 3);
+    }
+
+    #[test]
+    fn setup_and_the_tray_share_one_network_choice() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("Sprites/settings.json");
+        assert_eq!(Preferences::setup_network(path.clone(), None).unwrap(), None);
+        assert_eq!(Preferences::load(Some(path.clone()), &mut scene(), &[]).online(), None);
+        assert!(!path.exists());
+
+        Preferences::setup_network(path.clone(), Some(true)).unwrap();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut scene(), &[]);
+        assert_eq!(prefs.online(), Some(true));
+        prefs.set_online(false).unwrap();
+        prefs.set_always_on_top(false).unwrap();
+        assert_eq!(Preferences::setup_network(path.clone(), None).unwrap(), Some(false));
+        Preferences::setup_network(path.clone(), Some(true)).unwrap();
+        let prefs = Preferences::load(Some(path), &mut scene(), &[]);
+        assert!(prefs.online().unwrap() && !prefs.always_on_top());
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_connect_or_get_replaced_by_setup() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        fs::write(&path, "{").unwrap();
+        assert_eq!(Preferences::load(Some(path.clone()), &mut scene(), &[]).online(), None);
+        assert!(Preferences::setup_network(path.clone(), Some(true)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        fs::write(&path, r#"{"online":"true"}"#).unwrap();
+        assert_eq!(Preferences::load(Some(path), &mut scene(), &[]).online(), Some(false));
     }
 
     #[test]

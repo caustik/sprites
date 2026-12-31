@@ -1,6 +1,7 @@
 //! Geometry shared by every character on one desktop.
 
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Point {
@@ -11,6 +12,48 @@ pub(crate) struct Point {
 impl From<(i32, i32)> for Point {
     fn from((x, y): (i32, i32)) -> Self {
         Self { x: x.into(), y: y.into() }
+    }
+}
+
+// A position along an edge plus any pixels outside it. No desktop coordinates leave the machine.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Passage {
+    pub direction: [i8; 2],
+    fraction: [f64; 2],
+    extra: [f64; 2],
+}
+
+impl Passage {
+    pub fn direction(offset: Point) -> [i8; 2] {
+        // The local wrap offset points against the direction of travel.
+        [offset.x, offset.y].map(|n| (n < 0.0) as i8 - (n > 0.0) as i8)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.direction != [0, 0]
+            && (0..2).all(|i| {
+                let (p, extra) = (self.fraction[i], self.extra[i]);
+                if extra == 0.0 {
+                    return self.direction[i] == 0 && (0.0..=1.0).contains(&p);
+                }
+                // A diagonal throw can hang over the other edge before it crosses it.
+                let side = if extra < 0.0 { 1 } else { -1 };
+                let edge = if extra < 0.0 { 0.0 } else { 1.0 };
+                extra.abs() <= 128.0 && p == edge && (self.direction[i] == 0 || self.direction[i] == side)
+            })
+    }
+
+    // The leading pixel must cross the edge during this step.
+    pub fn crosses(&self, size: Point, travel: [f64; 2]) -> bool {
+        [size.x, size.y].into_iter().enumerate().all(|(i, extent)| {
+            let direction = f64::from(self.direction[i]);
+            if direction == 0.0 {
+                return self.extra[i].abs() <= extent + 0.001;
+            }
+            let distance = -direction * self.extra[i] - extent;
+            distance >= -0.001 && distance <= direction * travel[i] + 0.001
+        })
     }
 }
 
@@ -69,6 +112,17 @@ struct Edge {
 impl Edge {
     fn overlaps(&self, start: f64, length: f64) -> bool {
         start < self.end && start + length > self.start
+    }
+
+    // At an open boundary the whole body must fit on the approaching side
+    // of the wall. Otherwise a visitor bounces back before it can enter.
+    fn has_room(&self, span: Rect, size: Point) -> bool {
+        match self.side {
+            Side::Left => self.line - size.x >= span.left && self.line < span.right,
+            Side::Right => self.line + size.x <= span.right && self.line > span.left,
+            Side::Top => self.line - size.y >= span.top && self.line < span.bottom,
+            Side::Bottom => self.line + size.y <= span.bottom && self.line > span.top,
+        }
     }
 
     // Test the span at the instant the approaching face crosses this edge.
@@ -261,6 +315,54 @@ impl Desktop {
         (x != 0.0 || y != 0.0).then_some(Point { x, y })
     }
 
+    pub(crate) fn passage(&self, from: Point, size: Point, offset: Point) -> Passage {
+        let bounds = self.limits(from, size);
+        let split = |p: f64, low: f64, high: f64| {
+            let fraction = if p < low {
+                0.0
+            } else if p > high {
+                1.0
+            } else if high > low {
+                (p - low) / (high - low)
+            } else {
+                0.5
+            };
+            (fraction, p - p.clamp(low, high))
+        };
+        let (x, dx) = split(from.x + offset.x, bounds.left, bounds.right);
+        let (y, dy) = split(from.y + offset.y, bounds.top, bounds.bottom);
+        Passage { direction: Passage::direction(offset), fraction: [x, y], extra: [dx, dy] }
+    }
+
+    // Only the position along the edge is proportional. Artwork and travel stay in pixels.
+    pub(crate) fn arrival(&self, passage: Passage, size: Point) -> Option<Point> {
+        let [dx, dy] = passage.direction;
+        if self.environment.edges == ScreenEdges::Bounce || (dy != 0 && self.environment.edges != ScreenEdges::Wrap) {
+            return None;
+        }
+        let edge = |r: &Rect| {
+            if dx > 0 {
+                r.left
+            } else if dx < 0 {
+                -r.right
+            } else if dy > 0 {
+                r.top
+            } else {
+                -r.bottom
+            }
+        };
+        let area = self
+            .areas
+            .iter()
+            .filter(|r| r.right - r.left >= size.x && r.bottom - r.top >= size.y)
+            .min_by(|a, b| edge(a).total_cmp(&edge(b)))?;
+        let dst = area.inset(size);
+        Some(Point {
+            x: dst.left + (dst.right - dst.left) * passage.fraction[0] + passage.extra[0],
+            y: dst.top + (dst.bottom - dst.top) * passage.fraction[1] + passage.extra[1],
+        })
+    }
+
     /// Supply a snapshot in front-to-back order. Clip once here, outside the physics loop.
     pub fn with_windows(mut self, windows: Vec<Window>) -> Self {
         self.edges.clear();
@@ -316,13 +418,10 @@ impl Desktop {
 
     pub(crate) fn supports(&self, at: Point, size: Point) -> bool {
         let feet = at.y + size.y;
-        if self.environment.edges == ScreenEdges::Wrap {
-            let span = self.span(at, size);
-            if feet <= span.top || feet >= span.bottom {
-                return false;
-            }
-        }
-        self.edges.iter().any(|edge| edge.side == Side::Top && edge.line == feet && edge.overlaps(at.x, size.x))
+        let span = (self.environment.edges == ScreenEdges::Wrap).then(|| self.span(at, size));
+        self.edges.iter().any(|edge| {
+            edge.side == Side::Top && edge.line == feet && edge.overlaps(at.x, size.x) && span.is_none_or(|area| edge.has_room(area, size))
+        })
     }
 
     // Match only continuously visible spans. Opening, uncovering or maximizing a window
@@ -364,7 +463,8 @@ impl Desktop {
         use Side::*;
         let span = self.span(from, size);
         let bounds = span.inset(size);
-        let mut to = match self.environment.edges {
+        let edges = self.environment.edges;
+        let mut to = match edges {
             ScreenEdges::Bounce => bounds.clamp(target),
             ScreenEdges::WrapSides => Point { x: target.x, y: target.y.clamp(bounds.top, bounds.bottom) },
             ScreenEdges::Wrap => target,
@@ -379,13 +479,8 @@ impl Desktop {
             let mut y_hit = (1.0, to.y);
             for edge in &self.edges {
                 let wall = matches!(edge.side, Left | Right);
-                // A flush window edge must let a wrapping character enter.
-                if wall {
-                    if pass_sides || (self.environment.edges != ScreenEdges::Bounce && (edge.line <= span.left || edge.line >= span.right))
-                    {
-                        continue;
-                    }
-                } else if self.environment.edges == ScreenEdges::Wrap && (edge.line <= span.top || edge.line >= span.bottom) {
+                let open = edges == ScreenEdges::Wrap || (wall && edges == ScreenEdges::WrapSides);
+                if (wall && pass_sides) || (open && !edge.has_room(span, size)) {
                     continue;
                 }
                 let nearest = if wall { &mut x_hit } else { &mut y_hit };

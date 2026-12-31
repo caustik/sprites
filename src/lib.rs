@@ -9,7 +9,7 @@ mod shape;
 mod sheet;
 mod terrain;
 
-pub use motion::{Action, Character, Controls, Id, Scene};
+pub use motion::{Action, Character, Controls, Crossing, Flight, Id, Network, Peer, Scene};
 pub use terrain::{Desktop, Gravity, ScreenEdges, Window};
 
 use std::collections::{HashMap, HashSet};
@@ -20,10 +20,11 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 use shape::Shape;
 
 /// The direction the character faces on screen.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Facing {
     /// Toward decreasing screen x.
     Left,
@@ -32,7 +33,7 @@ pub enum Facing {
 }
 
 /// A requested pose. Each pack supplies its own artwork for these states.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum State {
     /// Base artwork and fallback for ordinary movement.
     Default,
@@ -128,9 +129,33 @@ struct Spawn {
 #[derive(Clone)]
 pub struct Sprite(Arc<Pack>);
 
+/// Characters included with every copy of Sprites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Original {
+    /// The fox.
+    Pip,
+    /// The collectible star.
+    Glint,
+    /// The flying light.
+    Wisp,
+}
+
+impl Original {
+    /// The name shown in Sprite info.
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Pip => "Pip.spr",
+            Self::Glint => "Glint.spr",
+            Self::Wisp => "Wisp.spr",
+        }
+    }
+}
+
 /// Identity of a definition, independent of its artwork or the collection used to open it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Source {
+    /// An original character known to all desktops.
+    Original(Original),
     /// Canonical path of a local .spr or .spi file.
     File(PathBuf),
     /// A definition in the application's bundled assets.
@@ -187,7 +212,7 @@ impl Sprite {
     /// Start an independent player at time zero.
     pub fn play(&self, state: State) -> Player {
         let clip = self.0.resolve(state).unwrap_or_else(|| &self.0.clips[&State::Default]);
-        Player { sprite: Arc::clone(&self.0), clip: Arc::clone(clip), started: Duration::ZERO }
+        Player { sprite: Arc::clone(&self.0), clip: Arc::clone(clip), started: Duration::ZERO, phase: Duration::ZERO }
     }
 
     fn animated_pose(&self) -> Option<&Arc<Clip>> {
@@ -241,6 +266,8 @@ pub struct Player {
     sprite: Arc<Pack>,
     clip: Arc<Clip>,
     started: Duration,
+    // A visitor's current loop may predate this desktop's clock.
+    phase: Duration,
 }
 
 /// A shared frame and the time left until the display needs attention.
@@ -261,12 +288,17 @@ impl Player {
         {
             self.clip = Arc::clone(next);
             self.started = now;
+            self.phase = Duration::ZERO;
         }
+    }
+
+    fn elapsed(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.started).saturating_add(self.phase)
     }
 
     fn frame(&self, now: Duration) -> Option<(&Frame, Option<Duration>)> {
         let clip = &self.clip;
-        let elapsed = now.saturating_sub(self.started);
+        let elapsed = self.elapsed(now);
         if clip.once && elapsed >= clip.duration() {
             return None;
         }

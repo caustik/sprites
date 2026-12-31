@@ -3,7 +3,7 @@
 mod contacts;
 mod lifecycle;
 mod scene;
-pub use scene::{Action, Id, Scene};
+pub use scene::{Action, Crossing, Flight, Id, Network, Peer, Scene};
 
 use std::collections::VecDeque;
 use std::sync::Arc;

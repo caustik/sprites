@@ -31,12 +31,14 @@ use tray::Tray;
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
-use sprites::{Character, Desktop, Id, Scene};
+use sprites::{Character, Desktop, Id, Scene, ScreenEdges};
+use sprites_relay::{Client, Connection, Endpoint};
 use windows_sys::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer, TIMER_MODIFY_STATE,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThreadId, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer,
+    TIMER_MODIFY_STATE,
 };
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -409,7 +411,7 @@ impl Playback {
 // Windows owns the message loop during a title-bar drag. Both loops advance
 // and present the same scene on the same thread and playback clock.
 struct World {
-    scene: Scene,
+    client: Client,
     views: HashMap<Id, View>,
     always_on_top: bool,
     fullscreen: Vec<RECT>,
@@ -434,7 +436,7 @@ impl World {
 
     // Return the character whose menu should open after releasing the scene borrow.
     fn input(&mut self, message: &MSG, keyboard: &mut Keyboard) -> Option<Id> {
-        let Self { scene, views, playback, start, .. } = self;
+        let Self { client, views, playback, start, .. } = self;
         let key = matches!(message.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYUP);
         let now = playback.time(start.elapsed());
         if (!playback.paused() && key) || matches!(message.message, FOCUS_CHANGED | WM_LBUTTONDOWN | WM_RBUTTONUP) {
@@ -443,8 +445,8 @@ impl World {
             let stale = message.message == FOCUS_CHANGED && !focused.is_null() && message.lParam != focused as isize;
             if !stale && (!key || message.hwnd == focused) {
                 let owner = views.iter().find(|(_, v)| v.window.hwnd == focused).map(|(id, _)| *id);
-                scene.advance(now);
-                keyboard.handle(scene, owner, message);
+                client.advance(now);
+                keyboard.handle(&mut client.scene, owner, message);
             }
         }
         if matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONUP)
@@ -453,10 +455,10 @@ impl World {
             if message.message == WM_RBUTTONUP {
                 return Some(*id);
             } else if message.message == WM_LBUTTONDBLCLK {
-                scene.advance(now);
-                scene.destroy(*id);
+                client.advance(now);
+                client.scene.destroy(*id);
                 view.window.release_pointer();
-            } else if let Some((body, desktop)) = scene.input(*id) {
+            } else if let Some((body, desktop)) = client.scene.input(*id) {
                 view.window.pointer(body, message, desktop, now);
             }
         }
@@ -466,20 +468,21 @@ impl World {
     // A display change can move a native window without changing the scene's
     // position. Redraw even a paused or single-frame sprite after that snapshot.
     fn advance(&mut self, library: HWND, change: Change, elapsed: Duration) -> bool {
-        let Self { scene, views, fullscreen, watch, playback, .. } = self;
+        let Self { client, views, fullscreen, watch, playback, .. } = self;
         let now = playback.time(elapsed);
         let paused = playback.paused();
         let mut redraw = false;
         if let Some((desktop, covered, changed)) = watch.refresh(change, elapsed, || read_desktop(library)) {
             redraw = changed;
             *fullscreen = covered;
-            scene.advance(now);
+            client.advance(now);
             if paused {
-                scene.relayout_paused(desktop);
+                client.scene.relayout_paused(desktop);
             } else {
-                scene.relayout(desktop);
+                client.scene.relayout(desktop);
             }
         }
+        let scene = &mut client.scene;
         // A single physical sample drives both the grab and any other characters
         // attracted to it. Normal play never polls the pointer outside a grab.
         let mut point = POINT::default();
@@ -495,14 +498,15 @@ impl World {
                 view.window.track_drag(body, desktop, now, cursor);
             }
         }
-        scene.advance(now);
+        client.advance(now);
         redraw
     }
 
     fn present(&mut self, elapsed: Duration, redraw: bool) -> Result<Option<Duration>> {
-        let Self { scene, views, fullscreen, playback, .. } = self;
+        let Self { client, views, fullscreen, playback, .. } = self;
+        let scene = &client.scene;
         let paused = playback.paused();
-        let mut wake: Option<Duration> = None;
+        let mut wake = client.connection_pending().then_some(elapsed);
         let style = if self.always_on_top { WS_EX_TOPMOST } else { 0 };
         views.retain(|id, _| scene.get(*id).is_some());
         let mut moves = Vec::new();
@@ -522,10 +526,15 @@ impl World {
         Window::move_all(&moves)?;
         Ok(wake)
     }
+
+    fn finished(&self) -> bool {
+        self.views.is_empty() && self.client.connection() == Connection::Offline
+    }
 }
 
 struct Session {
     tray: Tray,
+    relay: Option<Endpoint>,
     browser: Option<Rc<Browser>>,
     info: Option<info::Info>,
     inbox: Inbox,
@@ -535,6 +544,18 @@ struct Session {
 }
 
 impl Session {
+    fn join(client: &mut Client, relay: Option<&Endpoint>) -> Result<()> {
+        let endpoint = match relay {
+            Some(address) => address.clone(),
+            None => "wss://relay.sprites.apu.software/v2".parse()?,
+        };
+        let ui = unsafe { GetCurrentThreadId() };
+        client.start_relay(endpoint, move || {
+            // Wake the message loop even when the last sprite is on another desktop.
+            unsafe { PostThreadMessageW(ui, WM_NULL, 0, 0) };
+        })
+    }
+
     fn save_folders(&mut self) -> Result<()> {
         self.preferences.set_folders(self.library.folders()).context("Could not save the collection folders")
     }
@@ -559,7 +580,8 @@ impl Session {
 
     fn command(&mut self, handle: &Rc<RefCell<World>>, command: Command, elapsed: Duration) -> Result<()> {
         let mut world = handle.borrow_mut();
-        let World { scene, playback, .. } = &mut *world;
+        let World { client, playback, .. } = &mut *world;
+        let scene = &mut client.scene;
         match command {
             Command::Apply(id, action) => scene.perform(id, action),
             Command::Info(id) => {
@@ -572,7 +594,26 @@ impl Session {
             Command::Farewell(id) => scene.destroy(id),
             Command::Remove(id) => scene.remove(id),
             Command::RemoveType(id) => scene.remove_type(id),
-            Command::Setting(setting) => self.preferences.change(scene, setting).context("Setting applied but could not be saved")?,
+            Command::Setting(setting) => {
+                if let Setting::Edges(edges) = setting {
+                    client.choose_edges(edges);
+                    if edges == ScreenEdges::Bounce && self.relay.is_none() && self.preferences.online() == Some(true) {
+                        self.preferences.set_online(false).context("Could not save the network choice")?;
+                    }
+                }
+                self.preferences.change(&mut client.scene, setting).context("Setting applied but could not be saved")?;
+            }
+            Command::Offline | Command::Relay => {
+                let online = matches!(command, Command::Relay);
+                if !online {
+                    client.disconnect();
+                } else if client.connection() == Connection::Offline {
+                    Self::join(client, self.relay.as_ref())?;
+                }
+                if self.relay.is_none() {
+                    self.preferences.set_online(online).context("Could not save the network choice")?;
+                }
+            }
             Command::AutoMove(enabled) => {
                 scene.set_auto_move(enabled);
                 self.preferences.set_auto_move(enabled).context("Auto move applied but could not be saved")?;
@@ -587,7 +628,6 @@ impl Session {
             }
             Command::Pause => {
                 playback.toggle(elapsed);
-                self.tray.update(playback.paused());
             }
             Command::AddPip => self.inbox.open(Request::Menu(vec![Pack::Pip]))?,
             Command::Browse => {
@@ -651,10 +691,11 @@ impl Session {
 
     fn menu(&mut self, handle: &Rc<RefCell<World>>, target: Option<Id>, owner: HWND, point: POINT) {
         let mut world = handle.borrow_mut();
-        let World { scene, playback, start, .. } = &mut *world;
+        let World { client, playback, start, .. } = &mut *world;
         let opened = Instant::now();
         let elapsed = opened - *start;
-        scene.advance(playback.time(elapsed));
+        client.advance(playback.time(elapsed));
+        let scene = &mut client.scene;
         if target.is_some_and(|id| scene.get(id).is_none()) {
             return;
         }
@@ -662,7 +703,7 @@ impl Session {
             self.keyboard = Keyboard::default();
             scene.control(None);
         }
-        let selection = menu::show(&world, target, owner, point);
+        let selection = menu::show(&world, target, owner, point, self.relay.as_ref());
         drop(world);
         if target.is_none() {
             self.tray.dismiss();
@@ -682,7 +723,7 @@ impl Session {
 
 /// Explorer has no terminal in which to report a failed launch.
 pub fn open_files(paths: Vec<PathBuf>) -> Result<()> {
-    Open::from_shell(paths).and_then(|open| run(open, None, &[], None)).inspect_err(|error| menu::warn(null_mut(), error))
+    Open::from_shell(paths).and_then(|open| run(open, None, &[], None, None)).inspect_err(|error| menu::warn(null_mut(), error))
 }
 
 fn register_sprite_windows() -> Result<HINSTANCE> {
@@ -742,8 +783,14 @@ impl FrameTimer {
 }
 
 /// Join the existing scene or run it until the last window closes or the time limit expires.
-pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_seconds: Option<u32>) -> Result<()> {
-    let Some((inbox, first)) = Inbox::start(open)? else {
+pub fn run(
+    open: Open,
+    duration: Option<Duration>,
+    overrides: &[Setting],
+    visit_seconds: Option<u32>,
+    relay: Option<Endpoint>,
+) -> Result<()> {
+    let Some((inbox, first)) = Inbox::start(open, relay.is_some())? else {
         return Ok(());
     };
     let module = register_sprite_windows()?;
@@ -753,9 +800,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_
     let watch = Watch::new();
     let (desktop, fullscreen) = read_desktop(null_mut())?;
     let mut scene = Scene::new(desktop);
-    let path =
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|dir| dir.is_absolute()).map(|dir| dir.join("Sprites/settings.json"));
-    let preferences = Preferences::load(path, &mut scene, overrides);
+    let preferences = Preferences::load(Preferences::local_path(), &mut scene, overrides);
     first.check_room(&scene)?;
     let always_on_top = preferences.always_on_top();
     let mut library = Library::default();
@@ -770,9 +815,15 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_
     let mut work = work_area()?;
     arrivals.add(&mut scene, first, work);
 
+    let mut client = Client::new(scene);
+    let bounce = overrides.iter().rev().find(|s| matches!(s, Setting::Edges(_))) == Some(&Setting::Edges(ScreenEdges::Bounce));
+    let online = preferences.online() == Some(true) && !bounce;
+    if relay.is_some() || online {
+        Session::join(&mut client, relay.as_ref())?;
+    }
     let world =
-        Rc::new(RefCell::new(World { scene, views: HashMap::new(), always_on_top, fullscreen, watch, playback, start: Instant::now() }));
-    let mut session = Session { tray, browser: None, info: None, inbox, preferences, library, keyboard: Keyboard::default() };
+        Rc::new(RefCell::new(World { client, views: HashMap::new(), always_on_top, fullscreen, watch, playback, start: Instant::now() }));
+    let mut session = Session { tray, relay, browser: None, info: None, inbox, preferences, library, keyboard: Keyboard::default() };
     let timer = FrameTimer::new();
 
     loop {
@@ -781,8 +832,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_
             if message.message == WM_QUIT {
                 return Ok(());
             }
-            let paused = world.borrow().playback.paused();
-            if let Some(point) = session.tray.menu_point(&message, paused) {
+            if let Some(point) = session.tray.menu_point(&message) {
                 session.menu(&world, None, session.tray.hwnd, point);
                 continue;
             }
@@ -841,13 +891,20 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_
         let change = Change::take();
         if change == Change::Resume {
             // Releases while the computer sleeps need not reach the focused window.
-            session.keyboard.release_keys(&mut current.scene);
+            session.keyboard.release_keys(&mut current.client.scene);
             if !unsafe { GetCapture() }.is_null() {
                 unsafe { ReleaseCapture() };
             }
         }
         let redraw = current.advance(library, change, elapsed);
-        let World { scene, playback, fullscreen, watch, start, .. } = &mut *current;
+        let World { client, playback, fullscreen, watch, start, .. } = &mut *current;
+        if let Err(error) = client.poll()
+            && client.connection() != Connection::Connecting
+        {
+            session.tray.notice(&format!("Connection stopped. {error}"));
+        }
+        session.tray.update(playback.paused(), client.connection());
+        let scene = &mut client.scene;
         let now = playback.time(elapsed);
         if playback.visit_due(now, scene, fullscreen) {
             let result = session.library.select(Pick::Surprise).and_then(|pack| session.inbox.open(Request::Visit(pack)));
@@ -880,7 +937,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], visit_
             }
         }
         wake = wake.into_iter().chain(current.present(elapsed, redraw)?).min();
-        if current.views.is_empty() {
+        if current.finished() {
             return Ok(());
         }
         let delay = wake.map(|deadline| deadline.saturating_sub(current.start.elapsed()));
@@ -909,47 +966,83 @@ mod tests {
         }
     }
 
-    #[test]
-    fn moving_hidden_windows_preserves_topmost_visibility_and_focus_for_new_arrivals_too() {
+    fn with_hidden_world(check: impl FnOnce(&mut World)) {
+        static CLASS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = CLASS_LOCK.lock().unwrap();
         let module = register_sprite_windows().unwrap();
-        let pack = Pack::Pip.load().unwrap();
         let mut world = World {
-            scene: Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap()),
+            client: Client::new(Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap())),
             views: HashMap::new(),
             always_on_top: true,
-            fullscreen: vec![RECT { left: 0, top: 0, right: 640, bottom: 480 }],
+            fullscreen: vec![RECT { left: -100, top: -100, right: 740, bottom: 580 }],
             watch: Watch::new(),
             playback: Playback::default(),
             start: Instant::now(),
         };
         let focus = unsafe { GetFocus() };
-        for (index, top) in [true, false, true].into_iter().enumerate() {
-            if index > 0 {
-                world.set_always_on_top(top).unwrap();
-            }
-            world.scene.add(&pack, (40 + index as i32 * 70, 30), None, None);
-            world.present(Duration::ZERO, false).unwrap();
-            assert_eq!(world.views.len(), index + 1);
-            let moves: Vec<_> = world
-                .views
-                .values()
-                .map(|view| {
-                    let (x, y) = view.position;
-                    (view.window.hwnd, POINT { x: x + 10, y: y + index as i32 })
-                })
-                .collect();
-            Window::move_all(&moves).unwrap();
-            for (hwnd, position) in moves {
-                let mut rect = RECT::default();
-                assert_ne!(unsafe { GetWindowRect(hwnd, &mut rect) }, 0);
-                assert_eq!((rect.left, rect.top), (position.x, position.y));
-                assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
-                assert_eq!(unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0, top);
-            }
-            assert_eq!(unsafe { GetFocus() }, focus);
-        }
+        check(&mut world);
+        assert_eq!(unsafe { GetFocus() }, focus);
         drop(world);
         unsafe { UnregisterClassW(CLASS, module) };
+    }
+
+    #[test]
+    fn an_empty_desktop_waits_for_visitors_without_a_frame_timer() {
+        with_hidden_world(|world| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let local = Endpoint::local(listener.local_addr().unwrap()).unwrap();
+            Session::join(&mut world.client, Some(&local)).unwrap();
+            assert_eq!(world.present(Duration::ZERO, false).unwrap(), None);
+            assert!(!world.finished());
+            world.client.disconnect();
+            assert!(world.finished());
+        });
+    }
+
+    #[test]
+    fn dismissing_the_last_sprite_ends_an_offline_session() {
+        with_hidden_world(|world| {
+            let id = world.client.scene.add(&Pack::Pip.load().unwrap(), (510, 80), None, None);
+            world.present(Duration::ZERO, false).unwrap();
+            assert_eq!(world.views.len(), 1);
+            assert!(!world.finished());
+            world.client.scene.remove(id);
+            assert_eq!(world.present(Duration::ZERO, false).unwrap(), None);
+            assert!(world.finished());
+        });
+    }
+
+    #[test]
+    fn moving_hidden_windows_preserves_topmost_visibility_and_focus_for_new_arrivals_too() {
+        with_hidden_world(|world| {
+            let pack = Pack::Pip.load().unwrap();
+            let focus = unsafe { GetFocus() };
+            for (index, top) in [true, false, true].into_iter().enumerate() {
+                if index > 0 {
+                    world.set_always_on_top(top).unwrap();
+                }
+                world.client.scene.add(&pack, (40 + index as i32 * 70, 30), None, None);
+                world.present(Duration::ZERO, false).unwrap();
+                assert_eq!(world.views.len(), index + 1);
+                let moves: Vec<_> = world
+                    .views
+                    .values()
+                    .map(|view| {
+                        let (x, y) = view.position;
+                        (view.window.hwnd, POINT { x: x + 10, y: y + index as i32 })
+                    })
+                    .collect();
+                Window::move_all(&moves).unwrap();
+                for (hwnd, position) in moves {
+                    let mut rect = RECT::default();
+                    assert_ne!(unsafe { GetWindowRect(hwnd, &mut rect) }, 0);
+                    assert_eq!((rect.left, rect.top), (position.x, position.y));
+                    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+                    assert_eq!(unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0, top);
+                }
+                assert_eq!(unsafe { GetFocus() }, focus);
+            }
+        });
     }
 
     #[test]

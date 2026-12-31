@@ -7,35 +7,20 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use image::codecs::gif::{GifEncoder, Repeat};
-use image::{Delay, Frame, Rgba, RgbaImage};
+use image::{Delay, Frame, RgbaImage};
 use sprites::{Action, Controls, Desktop, Gravity, Scene, ScreenEdges, Sprite, Window};
 
-const FLOOR: i32 = 232;
-const SKY: u32 = 0x1d1d44;
-const INK: u32 = 0x191930;
-const MINT: u32 = 0x81f2dc;
-const PINK: u32 = 0xff8e90;
-const GOLD: u32 = 0xffdf86;
+#[path = "showcase/canvas.rs"]
+mod canvas;
+#[path = "showcase/network.rs"]
+mod network;
 
-struct Canvas(RgbaImage);
+use canvas::{Canvas, FLOOR, GOLD, INK, MINT};
+
+const SKY: u32 = 0x1d1d44;
+const PINK: u32 = 0xff8e90;
 
 impl Canvas {
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
-        let [_, r, g, b] = color.to_be_bytes();
-        for i in y.max(0)..(y + h).min(self.0.height() as i32) {
-            for j in x.max(0)..(x + w).min(self.0.width() as i32) {
-                self.0.put_pixel(j as u32, i as u32, Rgba([r, g, b, 255]));
-            }
-        }
-    }
-
-    fn disc(&mut self, x: i32, y: i32, r: i32, color: u32) {
-        for dy in -r..=r {
-            let dx = ((r * r - dy * dy) as f64).sqrt() as i32;
-            self.rect(x - dx, y + dy, dx * 2 + 1, 1, color);
-        }
-    }
-
     fn night() -> Self {
         let mut c = Self(RgbaImage::new(480, 244));
         for (i, col) in [SKY, 0x282452, 0x372c64, 0x4a3773, 0x604787, 0x825391, 0xaa6195, 0xd47892, 0xef978f].iter().enumerate() {
@@ -173,43 +158,6 @@ impl Canvas {
                 }
             }
             left += width + 3;
-        }
-    }
-
-    fn pointer(&mut self, x: i32, y: i32, highlight: bool) {
-        if highlight {
-            self.disc(x, y, 5, INK);
-            self.disc(x, y, 4, MINT);
-        }
-        for row in 0..14 {
-            self.rect(x + 1, y + 1 + row, 1 + row.min(11), 1, INK);
-        }
-        for row in 0..10 {
-            self.rect(x + 3, y + 4 + row, 1 + row.min(7), 1, 0xfff6eb);
-        }
-        for row in 0..7 {
-            self.rect(x + 5 + row / 2, y + 12 + row, 6, 1, INK);
-            self.rect(x + 6 + row / 2, y + 11 + row, 3, 1, 0xfff6eb);
-        }
-    }
-
-    fn draw(&mut self, scene: &Scene) {
-        for (_, (x, y), sample) in scene.frames() {
-            for (i, j, pixel) in sample.image.enumerate_pixels() {
-                if pixel[3] == 0 {
-                    continue;
-                }
-                let (px, py) = (x + i as i32, y + j as i32);
-                if !(0..480).contains(&px) || !(0..FLOOR).contains(&py) {
-                    continue;
-                }
-                let bg = self.0.get_pixel_mut(px as u32, py as u32);
-                let fade = u32::from(sample.opacity);
-                let alpha = u32::from(pixel[3]) * fade / 255;
-                for channel in 0..3 {
-                    bg[channel] = ((u32::from(pixel[channel]) * fade + u32::from(bg[channel]) * (255 - alpha) + 127) / 255) as u8;
-                }
-            }
         }
     }
 }
@@ -482,9 +430,34 @@ fn wave(path: &Path, pip: &Sprite, star: &Sprite) -> Result<()> {
     })
 }
 
+fn connected(path: &Path) -> Result<()> {
+    let mut net = sprites::Network::default();
+    let mut screens = Vec::new();
+    for i in 0..5 {
+        let peer = net.join(network::desktop(i)?);
+        let screen = network::Screen::new(i, net.scene_mut(peer).unwrap())?;
+        screens.push((peer, screen));
+    }
+    network::record(path, |step| {
+        let time = Duration::from_millis(step as u64 * 40);
+        let index = |peer| screens.iter().position(|(p, _)| *p == peer).unwrap();
+        let mut snapshot = network::Snapshot::default();
+        for event in net.advance(time) {
+            snapshot.crossing = Some((index(event.from.0), index(event.to.0)));
+        }
+        for (peer, screen) in &screens {
+            if let Some(panel) = screen.frame(net.scene_mut(*peer).unwrap(), step, false) {
+                snapshot.panels.push(panel);
+            }
+        }
+        Ok(snapshot)
+    })
+}
+
 fn main() -> Result<()> {
     let folder = std::env::args_os().nth(1).context("pass an output directory")?;
     let folder = Path::new(&folder);
+    connected(&folder.join("Network.gif"))?;
     let pip = Sprite::load("examples/pip.spr")?;
     let star = Sprite::load("examples/glint.spr")?;
     let wisp = Sprite::load("examples/wisp.spr")?;

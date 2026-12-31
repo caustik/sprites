@@ -182,13 +182,43 @@ fn a_walker_crosses_shared_seams_and_wraps_only_within_the_connected_span() {
 #[test]
 fn window_edges_do_not_block_reentry_but_an_interior_wall_still_bounces_a_throw() {
     let sprite = Sprite::load("examples/pip.spr").unwrap();
-    for (left, expected) in [(0, 22), (50, 8)] {
+    // Pip is 38 pixels wide. An exact fit is enough space to bounce.
+    for (left, expected) in [(0, 22), (16, 22), (37, 22), (38, -7), (50, 8)] {
         let mut scene = coast(desktop().with_windows(vec![Window { id: 7, solid: true, bounds: [left, 25, 110, 150] }]));
         let id = scene.add(&sprite, (160, 80), None, None);
         flick(&mut scene, id, (40, 0));
         scene.advance(ms(200));
         assert_eq!(scene.get(id).unwrap().position(), (expected, 80));
     }
+}
+
+#[test]
+fn a_ledge_near_the_ceiling_only_bounces_the_arrival_that_fits() {
+    let pip = Sprite::load("examples/pip.spr").unwrap();
+    let wisp = Sprite::load("examples/wisp.spr").unwrap();
+    let top = wisp.dimensions().1 as i32;
+    assert!(top < pip.dimensions().1 as i32);
+    for (sprite, fits) in [(&pip, false), (&wisp, true)] {
+        let ledge = Window { id: 1, solid: true, bounds: [16, top, 284, 184] };
+        let mut scene = coast(desktop().with_windows(vec![ledge]));
+        let id = scene.add(sprite, (70, 60), None, None);
+        flick(&mut scene, id, (0, 40));
+        scene.advance(ms(200));
+        assert_eq!(scene.get(id).unwrap().position().1 < 0, fits);
+    }
+}
+
+#[test]
+fn a_wall_near_a_shared_monitor_seam_still_bounces_a_throw() {
+    let sprite = Sprite::load("examples/pip.spr").unwrap();
+    let screen = Desktop::new([[-300, 0, 0, 200], [0, 0, 300, 200]]).unwrap();
+    let mut scene = coast(screen.with_windows(vec![Window { id: 1, solid: true, bounds: [16, 16, 284, 184] }]));
+    let id = scene.add(&sprite, (-120, 80), None, None);
+    flick(&mut scene, id, (40, 0));
+    scene.advance(ms(104));
+    assert_eq!(scene.get(id).unwrap().position(), (-22, 80));
+    scene.advance(ms(160));
+    assert!(scene.get(id).unwrap().position().0 < -22);
 }
 
 #[test]

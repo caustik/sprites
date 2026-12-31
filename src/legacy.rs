@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::sheet::{self, Transform};
 use crate::terrain::Rect;
-use crate::{Behavior, Clip, Credit, Frame, Pack, Shape, Source, Spawn, Sprite, State};
+use crate::{Behavior, Clip, Credit, Frame, Original, Pack, Shape, Source, Spawn, Sprite, State};
 
 const DEFAULT: &str = "SPRITE_STATE_DEFAULT";
 const MAX_FRAMES: usize = 4096;
@@ -30,6 +30,25 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "{} exceeds the file size limit", path.display());
     Ok(bytes)
+}
+
+impl Original {
+    /// Load this character and its bundled artwork without opening any files.
+    pub fn load(self) -> Result<Sprite> {
+        let definition: &[u8] = match self {
+            Self::Pip => include_bytes!("../examples/pip.spr"),
+            Self::Glint => include_bytes!("../examples/glint.spr"),
+            Self::Wisp => include_bytes!("../examples/wisp.spr"),
+        };
+        Sprite::with_assets(Source::Original(self), definition, |uri| {
+            Ok(match uri {
+                "pip.png" => include_bytes!("../examples/pip.png").to_vec(),
+                "lights.png" => include_bytes!("../examples/lights.png").to_vec(),
+                "wish.spi" => include_bytes!("../examples/wish.spi").to_vec(),
+                _ => anyhow::bail!("unknown built-in asset {uri}"),
+            })
+        })
+    }
 }
 
 impl Sprite {
@@ -73,10 +92,12 @@ impl Sprite {
     }
 
     /// Load a named definition from the application's built-in collection.
-    pub fn embedded(name: &str, definition: &[u8], mut read_asset: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Self> {
-        Self::decode(definition, Some(Source::Embedded(name.into())), None, |uri, _| {
-            Ok((read_asset(uri)?, Some(Source::Embedded(uri.into()))))
-        })
+    pub fn embedded(name: &str, definition: &[u8], read_asset: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Self> {
+        Self::with_assets(Source::Embedded(name.into()), definition, read_asset)
+    }
+
+    fn with_assets(source: Source, definition: &[u8], mut read_asset: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Self> {
+        Self::decode(definition, Some(source), None, |uri, _| Ok((read_asset(uri)?, Some(Source::Embedded(uri.into())))))
     }
 
     fn decode(

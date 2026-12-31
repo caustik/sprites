@@ -1,0 +1,15 @@
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!engine
+!relay
+!src
+!thumbnail
+!windows
+!examples/pip.spr
+!examples/glint.spr
+!examples/wisp.spr
+!examples/wish.spi
+!examples/pip.png
+!examples/lights.png

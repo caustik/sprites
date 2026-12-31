@@ -63,6 +63,7 @@ struct Card {
 impl Card {
     fn new(sprite: &Sprite, library: &Library) -> Self {
         let (file, collection) = match sprite.source() {
+            Some(Source::Original(original)) => (original.filename().into(), Library::ORIGINALS.into()),
             Some(Source::Embedded(name)) => (name.clone(), Library::ORIGINALS.into()),
             Some(Source::File(path)) => {
                 let file = path.to_string_lossy();

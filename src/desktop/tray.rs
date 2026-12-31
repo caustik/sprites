@@ -1,7 +1,7 @@
 //! A hidden top-level window receives Explorer broadcasts even when every
 //! character is hidden. Only the outer desktop loop opens a menu.
 
-use super::surfaces::Change;
+use super::{Connection, surfaces::Change};
 use anyhow::{Context, Result, ensure};
 pub(super) use sprites_windows::icon::fox;
 use std::io;
@@ -57,6 +57,23 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 pub(super) struct Tray {
     pub(super) hwnd: HWND,
     settings: Option<Child>,
+    status: (bool, Connection),
+}
+
+pub(super) fn caption(label: &str, connection: Connection) -> String {
+    match connection {
+        Connection::Offline => label.to_owned(),
+        Connection::Connecting => format!("{label} (waiting for relay)"),
+        Connection::Online(count) => format!("{label} ({count} online)"),
+    }
+}
+
+fn text<const N: usize>(value: &str) -> [u16; N] {
+    let mut buffer = [0; N];
+    for (dest, unit) in buffer[..N - 1].iter_mut().zip(value.encode_utf16()) {
+        *dest = unit;
+    }
+    buffer
 }
 
 impl Tray {
@@ -71,8 +88,8 @@ impl Tray {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let tray = Self { hwnd, settings: None };
-        tray.update(false);
+        let tray = Self { hwnd, settings: None, status: (false, Connection::Offline) };
+        tray.refresh();
         Ok(tray)
     }
 
@@ -97,16 +114,28 @@ impl Tray {
         NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: ICON, ..Default::default() }
     }
 
-    pub(super) fn update(&self, paused: bool) {
+    pub(super) fn update(&mut self, paused: bool, connection: Connection) {
+        if self.status != (paused, connection) {
+            self.status = (paused, connection);
+            self.refresh();
+        }
+    }
+
+    pub(super) fn notice(&self, message: &str) {
+        let mut data = self.data();
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_WARNING;
+        data.szInfoTitle = text("Sprites");
+        data.szInfo = text(message);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+
+    fn refresh(&self) {
+        let (paused, connection) = self.status;
         let mut data = self.data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = CALLBACK;
-        let tip = if paused { "Sprites (paused)" } else { "Sprites" };
-        let mut text = [0; 128];
-        for (dest, c) in text.iter_mut().zip(tip.encode_utf16()) {
-            *dest = c;
-        }
-        data.szTip = text;
+        data.szTip = text(&caption(if paused { "Sprites (paused)" } else { "Sprites" }, connection));
         let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16);
         data.hIcon = fox(size as usize, paused);
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -125,12 +154,12 @@ impl Tray {
         }
     }
 
-    pub(super) fn menu_point(&self, message: &MSG, paused: bool) -> Option<POINT> {
+    pub(super) fn menu_point(&self, message: &MSG) -> Option<POINT> {
         if message.hwnd != self.hwnd {
             return None;
         }
         if message.message == WM_TIMER && message.wParam == RETRY {
-            self.update(paused);
+            self.refresh();
         }
         if message.message != MENU {
             return None;

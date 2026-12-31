@@ -12,9 +12,11 @@ Created by [Aaron (caustik)](https://github.com/caustik) and released by [APU So
 
 Download the `.exe` installer from **Assets** on the latest release.
 
-Run the installer to add Sprites to your Start menu. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Sprites`. **Start Sprites when I sign in** is optional and starts off. You can run Setup again to change it.
+Run the installer to add Sprites to your Start menu. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Sprites`.
 
-For an update, exit Sprites using the tray fox, then run the new installer. Your settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite packs. Signing out and back in can release the DLL if it stays loaded.
+On your first install, **Join the public Sprites network** starts checked. Anyone online can [throw Pip and friends onto your desktop](#connected-desktops). Your own sprite files stay on this PC. Clear the box before clicking **Install** to stay offline. **Start Sprites when I sign in** is a separate option and starts unchecked.
+
+For an update, exit Sprites using the tray fox, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite packs. Signing out and back in can release the DLL if it stays loaded.
 
 To remove Sprites, use **Settings → Apps → Installed apps**. Removal clears this copy's startup entry, shortcut and Explorer integrations. Your settings and local packs stay on disk.
 
@@ -66,10 +68,29 @@ Click or right-click the fox in the Windows notification area. If you don't see 
 - **Sprite limit** sets how many characters can join you. Lowering the limit keeps everyone already here. You can add more once there's room. Short farewell effects can still play.
 - **Gravity** and **Screen edges** apply to everyone, including new arrivals.
 - **Add Pip** drops in another fox. **Open packs…** lets you select one or more local `.spr` or `.spi` files.
+- **Network** lets you [connect desktops](#connected-desktops) or go offline. Sprites remembers your choice.
 - **File Explorer…** opens [settings for opening packs, thumbnails and file icons](#file-explorer-settings).
 - **Exit Sprites** closes the whole cast and removes the tray icon.
 
 Sprites remembers **Auto move** and **Always on top**, both on by default. It also remembers your **Sprite limit**, which starts at the maximum of 128.
+
+### Connected desktops
+
+If you're offline, choose **Network → Online** from the tray to join the public Sprites network. Anyone on the network can be your neighbour. The count includes you. Once the tray says **2 online**, throw Pip off either side. He can land on the other desktop, and someone there can throw him back. With just one desktop online, he wraps around your own screen.
+
+![Five connected desktops. Pip flies across the middle screen and back while Wisp travels up and down.](docs/Connected.gif)
+
+Throws are one-way. Once Pip leaves, the other desktop decides whether to let him in. A closed edge, a full cast or a dropped connection can cost you a sprite. You can always invite another from the [library](#sprite-library).
+
+**Network → Offline** disconnects you and leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect. Setup and the tray share the same choice. If you run Sprites directly with no saved choice, it starts offline.
+
+Only Pip, Glint and Wisp from **Pip & friends** can visit. The public relay at `wss://relay.sprites.apu.software/v2` receives the character's identity and [motion and animation data](src/motion/scene/flight.rs). Files, input and window layouts stay on your computer. If everyone is away, the tray fox stays put.
+
+To use a different server, start Sprites with a [local address](#local-relay) or a [secure WebSocket URL](#hosted-relay). The tray shows **Local relay** or **Hosted relay** instead of **Online** for that session. Disconnecting and rejoining uses the same server. Using `--relay` leaves your public network preference alone.
+
+Connecting temporarily opens the sides if you normally use **Bounce**. Going offline restores your previous edges. An edge setting you choose yourself sticks. Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline. Launching with `--edges bounce` skips the automatic public connection for that session only.
+
+If the gap between a window and the edge of the desktop is too narrow for Pip, he slips past that window edge on arrival. The same rule applies when he wraps around your own screen.
 
 ### Sprite library
 
@@ -116,7 +137,7 @@ When the pack lists websites, **Open credit link…** lets you choose an address
 
 ## Gravity and screen edges
 
-Sprites starts with downward gravity and bouncing edges. Choosing a setting in either menu saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Pause and individual character controls last only for the current session.
+The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Choosing a setting in either menu saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Pause and individual character controls last only for the current session.
 
 Launch options temporarily override the saved choices. For example, try `--gravity mouse` and change just **Screen edges** in the tray. The next session uses your previous gravity and your new edges.
 
@@ -184,22 +205,90 @@ Run `.\sprites-shell.exe open-with uninstall` to remove this copy's Open With en
 
 Use `cargo run` for a quick desktop session or `cargo run -- --demo` for the cast. These commands build just the app. Use the [full build](#running-from-source) for Explorer integration.
 
-The Rust library runs independently of the Windows shell. A `Sprite` shares immutable artwork with its players. Each `Player` samples it on a monotonic timeline. A sampled frame keeps its pixels alive even after its character leaves the scene. A `Character` advances motion in fixed steps and selects the pose. A `Scene` keeps a group on one clock and resolves their contacts before presenting frames. Its sample contains premultiplied RGBA pixels and the time until the next animation or motion update.
+The [`sprites-engine` package](engine/Cargo.toml) builds the portable [`sprites` library](src/lib.rs) shared by the app, relay and Explorer. A `Sprite` shares immutable artwork with its players. Each `Player` samples it on a monotonic timeline. A sampled frame keeps its pixels alive even after its character leaves the scene. A `Character` advances motion in fixed steps and selects the pose. A `Scene` keeps a group on one clock and resolves their contacts before presenting frames. Its sample contains premultiplied RGBA pixels and the time until the next animation or motion update.
 
 Two examples render GIFs directly from the simulation without opening desktop windows. Both use new output paths.
 
-- `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and eight other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
+- `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and nine other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
+
+In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process. Only the built-in characters loaded with `Original::load` can visit another scene.
 
 On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture the hidden library at three sizes using only the bundled examples.
 
-Run `cargo test --locked --release` from the repository root to test all three crates with the bundled art and synthetic fixtures. The default suite needs no external packs or Explorer registration. When the `CI` environment variable is set, tests ignore `SPRITES_CORPUS` and `SPRITES_LIBRARY_PREVIEW` so a runner cannot inherit a developer's collection or preview folder.
+Run `cargo test --locked --release --workspace` from the repository root to test the desktop, Explorer integration and [relay](#local-relay). The tests use bundled art, synthetic fixtures and loopback connections. They need no external packs or Explorer registration. When the `CI` environment variable is set, tests ignore `SPRITES_CORPUS` and `SPRITES_LIBRARY_PREVIEW` so a runner cannot inherit a developer's collection or preview folder.
 
 To check your own packs, set `SPRITES_CORPUS` to the absolute path of a local folder for one invocation of `cargo test --release --test corpus -- --nocapture`. The test reads files in place and follows each pose through a loop or its last frame, including fallback artwork. It checks thumbnails, movement and dismissal, then runs a mixed cast across two simulated displays. Error messages can include local paths. Check the log before sharing it.
 
 Use `cargo test --release --test scene a_full_cast -- --nocapture` for the 128-character stress test with bundled art. Set `SPRITES_SOAK=1` for that invocation to run one simulated hour with repeated display changes, moving windows and keyboard input. Both runs time the simulation and frame sampling, excluding window rendering.
 
 With the same setting, `cargo test --release --test lifecycle repeated_loads -- --nocapture` reloads Pip 4,096 times in one scene. Each cycle dismisses five copies and checks that Sprites releases their artwork and the hearts they leave behind.
+
+### Local relay
+
+To connect two Windows sessions, start the relay once from the repository root.
+
+```console
+cargo run --locked --release -p sprites-relay -- --listen 127.0.0.1:7171
+```
+
+Start `sprites.exe --relay 127.0.0.1:7171` on each desktop. The flag also accepts the relay's printed loopback address for a different port. Each instance needs its own Win32 desktop. Opening Sprites twice on the same desktop normally adds characters to the running app. Exit Sprites before changing servers.
+
+Without `--listen`, the server uses `127.0.0.1` and the port in `PORT`, defaulting to `7171`. Setting `PORT` alone keeps the server on this computer.
+
+Choose **Network → Local relay** to rejoin after going offline. If the server stops, the tray shows **waiting for relay** until it comes back or you choose **Offline**.
+
+### Hosted relay
+
+Start a fresh Sprites session on each computer. Replace `relay.example` with the hostname of a relay you trust.
+
+```console
+sprites.exe --relay wss://relay.example/v2
+```
+
+Everyone on that relay joins the same ring. The client checks the server's certificate and hostname using the operating system's trust store. Only a numeric loopback address and port can use an unencrypted connection.
+
+#### Running on Heroku
+
+Use a separate [Cedar container app](https://devcenter.heroku.com/articles/container-registry-and-runtime) with this repository as its build root. [heroku.yml](heroku.yml) builds the [Dockerfile](Dockerfile) and runs `sprites-relay --hosted`. Run **one web dyno**. Each process maintains its own ring, so adding dynos would split the desktops.
+
+The hosted process listens on `0.0.0.0:$PORT` behind the [Heroku router](https://devcenter.heroku.com/articles/http-routing). Keep the listener private. The router terminates TLS. The relay checks for a single `X-Forwarded-Proto: https` on upgrades to `/v2` and rejects browser origins. The header alone cannot authenticate a proxy. A `GET /health` request returns HTTP 200 without joining the ring or revealing who is online.
+
+To check the image locally, run these commands from the repository root. The port is published only on loopback.
+
+```console
+docker build -t sprites-relay .
+docker run --rm -p 127.0.0.1:7171:7171 -e PORT=7171 sprites-relay
+```
+
+From another terminal, run `curl -i http://127.0.0.1:7171/health`. The [relay tests](relay/src/tests.rs) exercise the secure connection with a temporary TLS router and certificate on loopback. To build them directly on Debian, install `pkg-config` and `libssl-dev` alongside Rust.
+
+On [shutdown](https://devcenter.heroku.com/articles/dyno-shutdown-behavior), the relay stops admitting desktops and allows up to five seconds to send queued flights. Clients reconnect automatically. A reconnect never replays a throw.
+
+### Connections and throws
+
+The relay has no fixed desktop count or connection rate. Capacity depends on the host and the workload. Each handshake has five seconds to finish. Every 15 seconds each end checks that the other still responds. A missed reply closes the connection at the next check. An empty desktop can stay connected.
+
+Each desktop can send a burst of 16 throws. It regains four throws per second. Its neighbours share a separate allowance of 16 arrivals that refills at eight per second. The relay drops excess throws.
+
+Run `cargo test --locked --release -p sprites-relay` for the [socket tests](relay/src/tests.rs), including secure connections, one-way throws, reconnects and shutdowns. Set `SPRITES_SOAK=1` for that invocation to exercise a ring of 1,024 loopback WebSockets. A separate routing test creates one million in-memory members sharing a single output channel and checks neighbour selection after departures.
+
+### Five-desktop recording
+
+To watch five desktops exchange characters over WebSockets, run these commands from the repository root. Use a new file in an existing output directory.
+
+```console
+cargo build --locked --release -p sprites-relay
+cargo run --locked --release -p sprites-relay --example connected -- --realtime <output.gif>
+```
+
+The [recorder](examples/showcase/connected.rs) starts a relay on an available loopback port and launches five client processes. Each runs its own clock and keeps simulating while a throw is in flight. The recorder collects the panels, checks all eight crossings and stops the processes it started. Only the bundled characters travel. Each desktop uses its own artwork.
+
+In real time the recorder adds 25 ms of delay to each outgoing relay message. **Live relay** shows how long the last handoff took, from departure until the receiving desktop adds the visitor to its scene. Both timestamps come from the recording computer. A coloured segment lights up for each completed crossing. Omit `--realtime` to use a shared clock and reproduce the [five-desktop animation](docs/Connected.gif). Its frames match `Network.gif` from the single-process showcase.
+
+To record against a separate, empty relay, pass its printed loopback address or a secure URL such as `wss://relay.example/v2` after the GIF path. The example expects exactly those five desktops in the ring. A separate relay adds no delay unless you start a local relay with `--delay-ms 25`.
+
+The [client](relay/src/client.rs) queues a flight when a character crosses an edge during `advance`. A separate task handles the socket. The receiving desktop adds visitors during `poll`. No delivery receipt is required.
 
 ### Building the installer
 
@@ -209,7 +298,7 @@ Start with the [Windows build tools](#running-from-source), Python 3 and NSIS 3 
 python installer/build.py --test
 ```
 
-The builder prints the path to the unsigned x64 installer under Cargo's target directory. It builds the three binaries with a static runtime and collects project and dependency notices into `Notices.txt` beside the installed app. With `--test` it runs the Rust suite with the same build flags and the [installer tests](tests/installer.rs) using bundled fixtures, a disposable folder and a private registry hive.
+The builder prints the path to the unsigned x64 installer under Cargo's target directory. It builds the three binaries with a static runtime and collects project and dependency notices into `Notices.txt` beside the installed app. With `--test` it runs the desktop and Explorer tests with the same build flags and the [installer tests](tests/installer.rs) using bundled fixtures, a disposable folder and a private registry hive.
 
 To inspect or sign the binaries before packaging, split the build into two steps. Use the folder printed by the first command if you have a custom Cargo target directory.
 
@@ -220,7 +309,9 @@ python installer/build.py --package target/installer/stage --test
 
 The first step puts the binaries, icon and notices in `stage/payload`. With `--test` it also places `installer-tests.exe` beside that folder. The second step runs that test executable to check the installed files byte for byte, then packages the payload without running Cargo. Use a trusted build of the same revision for both steps. Omit `--test` from both commands to skip testing.
 
-For silent installation, pass `/S`. Use `/STARTUP=1` or `/STARTUP=0` to make an explicit choice. Without that option a silent upgrade preserves the sign-in setting. Silent setup leaves Sprites closed. The installed `Uninstall.exe` also accepts `/S`.
+For silent installation, pass `/S`. Use `/STARTUP=1` or `/STARTUP=0` to make an explicit choice. Without that option a silent upgrade preserves the sign-in setting. The installed `Uninstall.exe` also accepts `/S`.
+
+Silent setup leaves Sprites closed and never changes the network setting. The next launch reconnects if you previously chose **Online**. With no saved choice, Sprites starts offline.
 
 ### Windows thumbnails
 
