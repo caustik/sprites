@@ -364,7 +364,8 @@ fn wrap(path: &Path, pip: &Sprite, star: &Sprite) -> Result<()> {
     let base = scene.add(pip, (204, 199), None, None);
     scene.add(star, (42, FLOOR - star.dimensions().1 as i32), None, None);
     render(path, 146, |frame, tick, now| {
-        scene.advance(now);
+        // One online desktop keeps keyboard control through the crossing.
+        scene.advance_local(now, true);
         let keys = Controls {
             right: tick < 64,
             left: (64..68).contains(&tick),
@@ -435,6 +436,67 @@ fn wave(path: &Path, pip: &Sprite, star: &Sprite) -> Result<()> {
     })
 }
 
+// Watch only the receiving desktop. All three visitors come through an open edge.
+fn visitors(path: &Path) -> Result<()> {
+    use sprites::Original::*;
+
+    let shore = Window { id: 2, solid: true, bounds: [95, 130, 278, 218] };
+    let song = Window { id: 1, solid: true, bounds: [287, 141, 469, 229] };
+    let mut net = sprites::Network::default();
+    let away = net.join(layout(&[]));
+    let here = net.join(layout(&[shore, song]));
+    net.scene_mut(away).unwrap().set_gravity(Gravity::Off);
+    let scene = net.scene_mut(here).unwrap();
+    let moss = Moss.load()?;
+    scene.add(&moss, (121, 130 - moss.dimensions().1 as i32), None, Some(3));
+    let guests = [(10, Pip.load()?, (407, 52), (27, -6)), (50, Pogo.load()?, (32, 81), (-14, -2)), (87, Peep.load()?, (362, 166), (0, 14))];
+    render(path, 180, |frame, tick, now| {
+        net.advance(now);
+        // Give Peep a ride back. Gravity on the other desktop brings the passenger home.
+        if tick == 121 {
+            net.scene_mut(away).unwrap().set_gravity(Gravity::On);
+            let scene = net.scene_mut(here).unwrap();
+            let frog = scene
+                .frames()
+                .map(|(id, _, _)| id)
+                .find(|&id| scene.get(id).unwrap().sprite().source() == Some(&sprites::Source::Original(Pogo)));
+            scene.perform(frog.expect("Pogo arrived before Peep"), Action::Jump);
+        }
+        for &(start, ref guest, at, (dx, dy)) in &guests {
+            if start == tick {
+                let sender = net.scene_mut(away).unwrap();
+                let id = sender.add(guest, at, None, None);
+                let (body, desktop) = sender.input(id).unwrap();
+                body.press(at, now);
+                body.release((at.0 + dx, at.1 + dy), desktop, now + Duration::from_millis(40));
+            }
+        }
+        frame.window(shore, tick);
+        frame.window(song, tick);
+        frame.draw(net.scene(here).unwrap());
+    })
+}
+
+// Native-size crop of the receiving edge of a wide desktop at maximum throw speed.
+fn stardust(path: &Path, pip: &Sprite) -> Result<()> {
+    let mut scene = Scene::new(Desktop::new([[0, 0, 3840, 1080]])?);
+    scene.set_screen_edges(ScreenEdges::WrapSides);
+    scene.set_gravity(Gravity::Off);
+    let mut sky = Canvas(RgbaImage::new(960, 220));
+    sky.rect(0, 0, 960, 110, 0xf5f6f8);
+    sky.rect(0, 110, 960, 110, 0x20232c);
+    for y in [38, 148] {
+        let id = scene.add(pip, (3560, y), None, None);
+        let (body, desktop) = scene.input(id).unwrap();
+        body.press((3560, y), Duration::ZERO);
+        body.release((3660, y), desktop, Duration::from_millis(40));
+    }
+    render_on(path, &sky, 108, |frame, _, now| {
+        scene.advance_local(now, true);
+        frame.draw(&scene);
+    })
+}
+
 fn connected(path: &Path) -> Result<()> {
     let mut net = sprites::Network::default();
     let mut screens = Vec::new();
@@ -465,10 +527,12 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(2).is_some_and(|mode| mode == "--friends") {
         return friends::record(folder);
     }
+    visitors(&folder.join("Visitors.gif"))?;
     connected(&folder.join("Network.gif"))?;
     let pip = Sprite::load("examples/pip.spr")?;
     let star = Sprite::load("examples/glint.spr")?;
     let wisp = Sprite::load("examples/wisp.spr")?;
+    stardust(&folder.join("Stardust.gif"), &pip)?;
     encore(&folder.join("Encore.gif"), &pip, &star, &wisp)?;
     ledges(&folder.join("Ledges.gif"), &pip, &star)?;
     controls(&folder.join("Controls.gif"), &pip, &star)?;

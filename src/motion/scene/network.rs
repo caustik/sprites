@@ -1,7 +1,6 @@
 //! Local simulation of desktops on one clock. No sockets or file transfers.
 
 use super::{Desktop, Duration, Id, Member, Point, STEP, Scene, ScreenEdges};
-use crate::Source;
 use crate::terrain::Passage;
 
 /// A desktop's identity for as long as it stays connected.
@@ -113,10 +112,9 @@ impl Network {
             // Finish every outgoing sweep first so a visitor never moves twice in one tick.
             for (index, Node { scene, .. }) in self.peers.iter_mut().enumerate() {
                 scene.tick = self.tick;
-                scene.step(|member, offset| {
+                scene.step(count == 1, |member, offset| {
                     let target = destination(index, count, Passage::direction(offset));
-                    let pack = &member.body.player.sprite;
-                    if target == index || (pack.fingerprint.is_none() && !matches!(pack.source, Some(Source::Original(_)))) {
+                    if target == index || !member.can_travel() {
                         return false;
                     }
                     pending.push((index, target, member.id, offset));

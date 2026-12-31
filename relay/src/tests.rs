@@ -250,6 +250,7 @@ fn a_full_local_queue_wraps_the_original_character() {
         0
     );
     assert_eq!(attempts, 1);
+    assert!(local.stardust(id).is_none());
     local.advance(Duration::from_millis(200));
     assert_eq!(local.get(id).unwrap().position(), (22, 80));
 }
@@ -381,6 +382,37 @@ async fn background_desktops_wake_for_neighbours_and_the_return_of_the_last_spri
 }
 
 #[tokio::test]
+async fn a_solo_wrap_has_stardust_and_keeps_the_same_sprite_until_a_neighbour_joins() {
+    let relay = Relay::start().await;
+    let wake = Arc::new(Notify::new());
+    let mut a = desktop(relay.address, &wake);
+    wait_for(&wake, || {
+        a.poll().unwrap();
+        a.connection() == Connection::Online(1)
+    })
+    .await;
+    a.scene.set_sprite_limit(1);
+    let id = launch(&mut a.scene, &Original::Pip.load().unwrap(), false, Duration::ZERO);
+    assert_eq!(a.advance(STEP), 0);
+    assert!(a.scene.stardust(id).is_some());
+    assert_eq!(a.scene.frames().count(), 1);
+
+    let mut b = relay.join().await;
+    wait_for(&wake, || {
+        a.poll().unwrap();
+        a.connection() == Connection::Online(2)
+    })
+    .await;
+    assert_eq!(a.advance(Duration::from_millis(350)), 0);
+    assert_eq!(a.advance(Duration::from_millis(500)), 1);
+    assert!(a.scene.get(id).is_none());
+    assert_eq!(a.sync().await.unwrap(), 0);
+    assert_eq!(b.sync().await.unwrap(), 1);
+    let visitor = b.scene.frames().next().unwrap().0;
+    assert!(b.scene.stardust(visitor).is_some());
+}
+
+#[tokio::test]
 async fn a_desktop_wraps_locally_until_the_relay_becomes_available() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -394,6 +426,7 @@ async fn a_desktop_wraps_locally_until_the_relay_becomes_available() {
     let pip = launch(&mut a.scene, &Original::Pip.load().unwrap(), false, Duration::ZERO);
     assert_eq!(a.advance(STEP), 0);
     assert!(a.scene.get(pip).unwrap().position().0 < 0);
+    assert!(a.scene.stardust(pip).is_none());
 
     let relay = Relay { address, task: tokio::spawn(serve(listener)) };
     let mut b = relay.join().await;
@@ -436,6 +469,7 @@ async fn a_background_relay_reconnects_without_replaying_a_throw() {
     let next = launch(&mut a.scene, &Original::Pip.load().unwrap(), false, STEP);
     assert_eq!(a.advance(STEP * 2), 0);
     assert!(a.scene.get(next).unwrap().position().0 < 0);
+    assert!(a.scene.stardust(next).is_some());
     a.choose_edges(ScreenEdges::Bounce);
     assert_eq!(a.connection(), Connection::Offline);
 }
@@ -633,6 +667,7 @@ async fn every_bundled_character_crosses_both_ways() {
             let (visitor, (x, _), _) = receiver.scene.frames().next().unwrap();
             assert_eq!(receiver.scene.get(visitor).unwrap().sprite().source(), art.source());
             assert_eq!(x < 0, !left, "{original:?}");
+            assert!(receiver.scene.stardust(visitor).is_some());
             receiver.scene.remove(visitor);
         }
     }
@@ -646,7 +681,7 @@ async fn a_matching_local_pack_uses_the_receivers_copy() {
     let file = std::path::Path::new("../examples/friends/Sir Button.spr");
     let local = Sprite::load_from_collection(file, "Sender").unwrap();
     let other = Sprite::load_from_collection(file, "Receiver").unwrap();
-    b.scene.add(&other, (130, 15), None, None);
+    let resident = b.scene.add(&other, (130, 15), None, None);
     launch(&mut a.scene, &local, false, Duration::ZERO);
     assert_eq!(a.advance(STEP), 1);
     assert_eq!(a.sync().await.unwrap(), 0);
@@ -654,6 +689,7 @@ async fn a_matching_local_pack_uses_the_receivers_copy() {
     assert_eq!(b.scene.frames().count(), 2);
     for (id, _, _) in b.scene.frames() {
         assert_eq!(b.scene.get(id).unwrap().sprite().collection(), Some("Receiver"));
+        assert_eq!(b.scene.stardust(id).is_some(), id != resident);
     }
 }
 

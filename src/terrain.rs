@@ -252,7 +252,7 @@ impl Desktop {
 
     // Join only seams the entire sprite can cross. A bounding box around all displays would
     // let a character fall into an invisible gap in an L-shaped layout.
-    fn span(&self, position: Point, size: Point) -> Rect {
+    pub(crate) fn span(&self, position: Point, size: Point) -> Rect {
         let center = Point { x: position.x + size.x / 2.0, y: position.y + size.y / 2.0 };
         let mut area = *self.areas.iter().min_by(|a, b| a.distance_squared(center).total_cmp(&b.distance_squared(center))).unwrap();
         loop {

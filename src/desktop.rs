@@ -115,6 +115,12 @@ impl WindowBatch {
         self.closing.push(window);
     }
 
+    fn remove(&mut self, layer: &mut Option<Window>) {
+        if let Some(window) = layer.take() {
+            self.close(window);
+        }
+    }
+
     fn apply(self) -> Result<()> {
         let changes = &self.changes;
         if changes.len() > 1 {
@@ -199,6 +205,14 @@ impl Window {
         Ok(window)
     }
 
+    // Match the sprite's band and let clicks through every decorative pixel.
+    fn behind(&self, position: POINT, size: SIZE, batch: &mut WindowBatch) -> io::Result<Self> {
+        let top = unsafe { GetWindowLongW(self.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST;
+        let layer = Self::new(w!("STATIC"), position, size, top | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)?;
+        batch.show(layer.hwnd, position, self.hwnd);
+        Ok(layer)
+    }
+
     fn upload(&mut self, image: &RgbaImage, opacity: u8, shadow: bool) -> Result<()> {
         ensure!(image.dimensions() == (self.size.cx as u32, self.size.cy as u32), "wrong frame dimensions");
         // The top-down 32-bit DIB has one tightly packed BGRA word per pixel.
@@ -250,6 +264,7 @@ impl Drop for Window {
 struct View {
     window: Window,
     shadow: Option<Window>,
+    trail: Option<Window>,
     position: (i32, i32),
     last: Option<(Arc<RgbaImage>, u8)>,
 }
@@ -286,7 +301,7 @@ impl View {
     fn new(position: (i32, i32), image: &RgbaImage, style: u32) -> Result<Self> {
         let size = SIZE { cx: image.width() as i32, cy: image.height() as i32 };
         let window = Window::new(CLASS, POINT { x: position.0, y: position.1 }, size, style).context("creating sprite window")?;
-        Ok(Self { window, shadow: None, position, last: None })
+        Ok(Self { window, shadow: None, trail: None, position, last: None })
     }
 
     fn preview(&mut self, position: (i32, i32), image: Arc<RgbaImage>, shadows: bool) -> Result<()> {
@@ -296,15 +311,38 @@ impl View {
         batch.apply()
     }
 
-    fn remove_shadow(&mut self, batch: &mut WindowBatch) {
-        if let Some(shadow) = self.shadow.take() {
-            batch.close(shadow);
-        }
+    fn close(mut self, batch: &mut WindowBatch) {
+        batch.remove(&mut self.shadow);
+        batch.remove(&mut self.trail);
+        batch.close(self.window);
     }
 
-    fn close(mut self, batch: &mut WindowBatch) {
-        self.remove_shadow(batch);
-        batch.close(self.window);
+    fn covered(fullscreen: &[RECT], x: i32, y: i32, size: SIZE) -> bool {
+        fullscreen.iter().any(|r| x < r.right && x + size.cx > r.left && y < r.bottom && y + size.cy > r.top)
+    }
+
+    fn draw_trail(&mut self, scene: &Scene, id: Id, fullscreen: &[RECT], batch: &mut WindowBatch) -> Result<()> {
+        let Some(((x, y), image)) = scene.stardust(id) else {
+            batch.remove(&mut self.trail);
+            return Ok(());
+        };
+        let size = SIZE { cx: image.width() as i32, cy: image.height() as i32 };
+        if Self::covered(fullscreen, x, y, size) {
+            batch.remove(&mut self.trail);
+            return Ok(());
+        }
+        // A fast solo wrap can start another trail on a different edge before this one fades.
+        if self.trail.as_ref().is_some_and(|w| w.size.cx != size.cx || w.size.cy != size.cy) {
+            batch.remove(&mut self.trail);
+        }
+        let trail = match &mut self.trail {
+            Some(window) => {
+                batch.move_to(window.hwnd, POINT { x, y });
+                window
+            }
+            None => self.trail.insert(self.window.behind(POINT { x, y }, size, batch)?),
+        };
+        trail.upload(&image, 255, false)
     }
 
     // Upload only changed artwork. Commit both positions together, even on a pose change.
@@ -318,9 +356,9 @@ impl View {
         batch: &mut WindowBatch,
     ) -> Result<()> {
         let size = self.window.size;
-        let covered = |x, y| fullscreen.iter().any(|r| x < r.right && x + size.cx > r.left && y < r.bottom && y + size.cy > r.top);
-        if covered(x, y) {
-            self.remove_shadow(batch);
+        if Self::covered(fullscreen, x, y, size) {
+            batch.remove(&mut self.shadow);
+            batch.remove(&mut self.trail);
             if self.last.take().is_some() {
                 self.window.release_pointer();
                 batch.hide(self.window.hwnd);
@@ -340,10 +378,9 @@ impl View {
             batch.move_to(self.window.hwnd, POINT { x, y });
         }
 
-        // A separate transparent layer lets clicks on shadow pixels reach other applications.
         let offset = POINT { x: x + 3, y: y + 2 };
-        if !shadows || covered(offset.x, offset.y) {
-            self.remove_shadow(batch);
+        if !shadows || Self::covered(fullscreen, offset.x, offset.y, size) {
+            batch.remove(&mut self.shadow);
         } else if let Some(shadow) = &mut self.shadow {
             if changed {
                 shadow.upload(&image, opacity, true)?;
@@ -352,12 +389,8 @@ impl View {
                 batch.move_to(shadow.hwnd, offset);
             }
         } else {
-            // Match the sprite's band even when it is the last topmost window.
-            let top = unsafe { GetWindowLongW(self.window.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST;
-            let style = top | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-            let mut shadow = Window::new(w!("STATIC"), offset, size, style)?;
+            let mut shadow = self.window.behind(offset, size, batch)?;
             shadow.upload(&image, opacity, true)?;
-            batch.show(shadow.hwnd, offset, self.window.hwnd);
             self.shadow = Some(shadow);
         }
         self.last = Some((image, opacity));
@@ -470,15 +503,14 @@ impl World {
     fn set_always_on_top(&mut self, enabled: bool) -> Result<()> {
         let apply = |top| {
             let after = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            // Changing bands can reorder windows. Pair each shadow with its
-            // sprite once both are in the same band.
+            // Changing bands can reorder windows. Reunite each sprite with its layers afterward.
             let mut layers = WindowBatch::default();
             let mut pairs = WindowBatch::default();
             for view in self.views.values() {
                 layers.place(view.window.hwnd, POINT::default(), after, SWP_NOMOVE);
-                if let Some(shadow) = &view.shadow {
-                    layers.place(shadow.hwnd, POINT::default(), after, SWP_NOMOVE);
-                    pairs.place(shadow.hwnd, POINT::default(), view.window.hwnd, SWP_NOMOVE);
+                for layer in view.shadow.iter().chain(&view.trail) {
+                    layers.place(layer.hwnd, POINT::default(), after, SWP_NOMOVE);
+                    pairs.place(layer.hwnd, POINT::default(), view.window.hwnd, SWP_NOMOVE);
                 }
             }
             layers.apply()?;
@@ -582,6 +614,9 @@ impl World {
                 wake = Some(wake.map_or(deadline, |time| time.min(deadline)));
             }
             view.draw(position, sample, fullscreen, redraw, self.shadows, &mut batch)?;
+            if view.last.is_some() {
+                view.draw_trail(scene, id, fullscreen, &mut batch)?;
+            }
         }
         batch.apply()?;
         Ok(wake)
@@ -1170,6 +1205,63 @@ mod tests {
                 view.draw(pos, sample(), &[], false, true, &mut WindowBatch::default()).unwrap();
                 assert!(view.shadow.is_some());
             }
+        });
+    }
+
+    #[test]
+    fn a_visitor_has_one_temporary_click_through_layer_even_without_shadows() {
+        with_hidden_world(|world| {
+            let mut net = sprites::Network::default();
+            let from = net.join(Desktop::new([[0, 0, 300, 200]]).unwrap());
+            let to = net.join(Desktop::new([[0, 0, 640, 480]]).unwrap());
+            let sender = net.scene_mut(from).unwrap();
+            let id = sender.add(&Pack::PIP.load().unwrap(), (160, 80), None, None);
+            let (body, desktop) = sender.input(id).unwrap();
+            body.press((160, 80), Duration::ZERO);
+            body.release((200, 80), desktop, Duration::from_millis(40));
+            net.advance(Duration::from_millis(200));
+            let mut scene = net.leave(to).unwrap();
+            let (visitor, pos, sample) = scene.frames().next().unwrap();
+            let mut view = View::new(pos, &sample.image, WS_EX_TOPMOST).unwrap();
+            // Leave all show requests uncommitted. Inspect the actual layered window and bitmap.
+            let mut batch = WindowBatch::default();
+            view.draw(pos, sample, &[], false, false, &mut batch).unwrap();
+            view.draw_trail(&scene, visitor, &[], &mut batch).unwrap();
+            assert!(view.shadow.is_none());
+            let layer = view.trail.as_ref().unwrap();
+            let style = unsafe { GetWindowLongW(layer.hwnd, GWL_EXSTYLE) } as u32;
+            let required = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+            assert_eq!(style & required, required);
+            let (_, image) = scene.stardust(visitor).unwrap();
+            assert!(image.pixels().any(|p| p[3] > 0));
+            for (i, p) in image.pixels().enumerate() {
+                let [r, g, b, a] = p.0;
+                assert_eq!(unsafe { *layer.bits.add(i) }, [b, g, r, a]);
+            }
+            let hwnd = layer.hwnd;
+            scene.advance(Duration::from_millis(256));
+            view.draw_trail(&scene, visitor, &[], &mut batch).unwrap();
+            assert_eq!(view.trail.as_ref().unwrap().hwnd, hwnd);
+
+            // The other desktop leaves. A quick throw back now wraps the same window.
+            let (body, desktop) = scene.input(visitor).unwrap();
+            let (x, y) = body.position();
+            body.press((x, y), Duration::from_millis(256));
+            body.release((x - 48, y), desktop, Duration::from_millis(296));
+            scene.advance_local(Duration::from_millis(416), true);
+            let (origin, _) = scene.stardust(visitor).unwrap();
+            assert!(origin.0 > 0);
+            view.draw_trail(&scene, visitor, &[], &mut batch).unwrap();
+            let change = batch.changes.last().unwrap();
+            assert_eq!(change.hwnd, hwnd);
+            assert_eq!((change.position.x, change.position.y), origin);
+
+            view.draw_trail(&scene, visitor, &world.fullscreen, &mut batch).unwrap();
+            assert!(view.trail.is_none());
+            view.draw_trail(&scene, visitor, &[], &mut batch).unwrap();
+            scene.remove(visitor);
+            view.draw_trail(&scene, visitor, &[], &mut batch).unwrap();
+            assert!(view.trail.is_none());
         });
     }
 

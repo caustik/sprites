@@ -75,7 +75,7 @@ impl Scene {
         let mut sent = 0;
         let mut pending = Vec::new();
         self.advance_with(now, |scene| {
-            scene.step(|member, offset| {
+            scene.step(false, |member, offset| {
                 let sprite = &member.body.player.sprite;
                 let identity = match (&sprite.source, sprite.fingerprint) {
                     (Some(Source::Original(original)), _) => Identity::Bundled(original.name().into()),

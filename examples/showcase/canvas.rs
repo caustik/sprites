@@ -92,21 +92,28 @@ impl Canvas {
     }
 
     pub(super) fn draw(&mut self, scene: &Scene) {
-        for (_, (x, y), sample) in scene.frames() {
-            for (i, j, pixel) in sample.image.enumerate_pixels() {
-                if pixel[3] == 0 {
-                    continue;
-                }
-                let (px, py) = (x + i as i32, y + j as i32);
-                if py >= FLOOR || px < 0 || py < 0 || px as u32 >= self.0.width() || py as u32 >= self.0.height() {
-                    continue;
-                }
-                let bg = self.0.get_pixel_mut(px as u32, py as u32);
-                let fade = u32::from(sample.opacity);
-                let alpha = u32::from(pixel[3]) * fade / 255;
-                for channel in 0..3 {
-                    bg[channel] = ((u32::from(pixel[channel]) * fade + u32::from(bg[channel]) * (255 - alpha) + 127) / 255) as u8;
-                }
+        for (id, position, sample) in scene.frames() {
+            if let Some((origin, trail)) = scene.stardust(id) {
+                self.blend(origin, &trail, 255);
+            }
+            self.blend(position, &sample.image, sample.opacity);
+        }
+    }
+
+    fn blend(&mut self, (x, y): (i32, i32), image: &RgbaImage, opacity: u8) {
+        for (i, j, pixel) in image.enumerate_pixels() {
+            if pixel[3] == 0 {
+                continue;
+            }
+            let (px, py) = (x + i as i32, y + j as i32);
+            if py >= FLOOR || px < 0 || py < 0 || px as u32 >= self.0.width() || py as u32 >= self.0.height() {
+                continue;
+            }
+            let bg = self.0.get_pixel_mut(px as u32, py as u32);
+            let fade = u32::from(opacity);
+            let alpha = u32::from(pixel[3]) * fade / 255;
+            for channel in 0..3 {
+                bg[channel] = ((u32::from(pixel[channel]) * fade + u32::from(bg[channel]) * (255 - alpha) + 127) / 255) as u8;
             }
         }
     }

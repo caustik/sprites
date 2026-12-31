@@ -255,12 +255,9 @@ impl Client {
 
     /// Advance physics and queue each crossing once. No throw waits for a reply.
     pub fn advance(&mut self, now: Duration) -> usize {
-        // Before the first tray count and when alone, keep the local window and keyboard focus.
-        let Some(link) = self.link.as_ref().filter(|link| match link.online {
-            Some(count) => count > 1,
-            None => self.worker.is_none(),
-        }) else {
-            self.scene.advance(now);
+        // A background desktop waits for its first count. Direct recording clients don't subscribe.
+        let Some(link) = self.link.as_ref().filter(|link| link.online.map_or(self.worker.is_none(), |count| count > 1)) else {
+            self.scene.advance_local(now, self.connection() == Connection::Online(1));
             return 0;
         };
         self.scene.send_flights(now, |flight| (link.library || flight.legacy()) && link.requests.try_send(Request::Throw(flight)).is_ok())

@@ -162,8 +162,9 @@ impl Scene {
         }
     }
 
-    // Only a successful arrival from a different desktop earns a glance.
+    // Both the live client and the single-clock network call this only after admission.
     pub(super) fn welcome(&mut self, visitor: usize) {
+        self.start_trail(visitor);
         let guest = &mut self.members[visitor].body;
         // The single-clock network moves the actor itself. Handles belong to its old scene.
         if let Some(roam) = &mut guest.roam {

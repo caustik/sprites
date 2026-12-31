@@ -3,11 +3,13 @@
 mod encounters;
 mod flight;
 mod network;
+mod stardust;
 pub use flight::Flight;
 pub use network::{Crossing, Network, Peer};
 
 use super::{Character, Controls, Desktop, Duration, Placement, Point, STEP, Sample, Sprite, State};
-use crate::{Gravity, ScreenEdges, Shape};
+use crate::{Gravity, ScreenEdges, Shape, Source};
+use stardust::Stardust;
 use std::sync::Arc;
 
 /// Commands available to the desktop menu and other front ends.
@@ -34,6 +36,7 @@ pub(super) struct Member {
     pub(super) body: Character,
     pub(super) before: Point,
     continuous: bool,
+    trail: Option<Box<Stardust>>,
     pub(super) was_on: Option<Id>,
     pub(super) shape: Arc<Shape>,
     next_shape: Option<Duration>,
@@ -62,6 +65,11 @@ impl Member {
         Arc::ptr_eq(pack, &sprite.0) || (pack.source.is_some() && pack.source == sprite.0.source)
     }
 
+    fn can_travel(&self) -> bool {
+        let pack = &self.body.player.sprite;
+        pack.fingerprint.is_some() || matches!(pack.source, Some(Source::Original(_)))
+    }
+
     fn crossing(&self, desktop: &Desktop) -> Option<Point> {
         if self.before == self.body.position || !self.body.physics() || self.body.held() {
             return None;
@@ -70,6 +78,7 @@ impl Member {
     }
 
     fn enter(&mut self, desktop: &Desktop, time: Duration, Point { x, y }: Point) {
+        self.trail = None;
         let target = self.body.position;
         self.before.x += x;
         self.before.y += y;
@@ -231,6 +240,7 @@ impl Scene {
             id,
             before: body.position,
             continuous: false,
+            trail: None,
             was_on: None,
             shape,
             next_shape,
@@ -406,6 +416,9 @@ impl Scene {
             m.before = m.body.position;
             m.was_on = m.body.support;
             stacked |= m.was_on.is_some();
+            if !same_displays {
+                m.trail = None;
+            }
             m.body.reposition(&desktop, &edges, same_displays, self.now);
         }
         if same_displays && stacked {
@@ -448,10 +461,15 @@ impl Scene {
 
     /// Advance physics and resolve contacts before exposing the next frame.
     pub fn advance(&mut self, now: Duration) {
+        self.advance_local(now, false);
+    }
+
+    /// Keep the same character and controls across a wrap. A lone online desktop still shows stardust.
+    pub fn advance_local(&mut self, now: Duration, online: bool) {
         self.advance_with(now, |scene| {
             let due = |m: &Member| m.body.deadline(&scene.desktop).is_some_and(|t| t <= scene.tick) || scene.shape_due(m, scene.tick);
             if scene.dirty || scene.members.iter().any(due) {
-                scene.step(|_, _| false);
+                scene.step(online, |_, _| false);
             }
         });
     }
@@ -476,7 +494,7 @@ impl Scene {
         self.contact_order.sort_unstable_by(|&a, &b| feet(b).total_cmp(&feet(a)).then(a.cmp(&b)));
     }
 
-    fn step(&mut self, mut depart: impl FnMut(&Member, Point) -> bool) {
+    fn step(&mut self, solo: bool, mut depart: impl FnMut(&Member, Point) -> bool) {
         self.dirty = false;
         self.update_encounters();
         let wrapping = self.screen_edges() != ScreenEdges::Bounce;
@@ -504,12 +522,18 @@ impl Scene {
                     && !depart(member, offset)
                 {
                     self.enter(i, offset);
+                    if solo && self.members[i].can_travel() {
+                        self.start_trail(i);
+                    }
                 }
             }
         }
         for i in 0..self.members.len() {
             let member = &mut self.members[i];
             let body = &mut member.body;
+            if let Some(trail) = &mut member.trail {
+                trail.follow(body, self.tick);
+            }
             if body.support == member.was_on {
                 continue;
             }
@@ -531,10 +555,18 @@ impl Scene {
         }
     }
 
+    fn start_trail(&mut self, i: usize) {
+        let member = &mut self.members[i];
+        member.trail = Some(Box::new(Stardust::new(&self.desktop, &member.body, self.tick)));
+    }
+
     fn finish(&mut self, time: Duration) {
         let mut children = Vec::new();
         let count = self.members.len();
-        self.members.retain(|member| {
+        self.members.retain_mut(|member| {
+            if member.trail.as_ref().is_some_and(|trail| trail.finished(time)) {
+                member.trail = None;
+            }
             let actor = &member.body;
             let Some(end) = actor.end().filter(|end| *end <= time) else {
                 return true;
@@ -567,9 +599,9 @@ impl Scene {
         }
     }
 
-    /// Whether movement or a grab needs continuous presentation.
+    /// Whether movement, a grab or an arrival needs continuous presentation.
     pub fn in_motion(&self) -> bool {
-        self.members.iter().any(|m| m.body.held() || (m.body.physics() && m.body.next_step.is_some()))
+        self.members.iter().any(|m| m.trail.is_some() || m.body.held() || (m.body.physics() && m.body.next_step.is_some()))
     }
 
     /// Visible instances with physical positions and their next wake deadlines.
@@ -583,7 +615,7 @@ impl Scene {
         let fraction = self.now.saturating_sub(self.tick).div_duration_f64(STEP);
         self.members.iter().filter_map(move |m| {
             let mut sample = m.body.frame(&self.desktop, self.now, self.tick + STEP)?;
-            if self.dirty || self.shape_due(m, self.now) {
+            if self.dirty || m.trail.is_some() || self.shape_due(m, self.now) {
                 let wake = self.tick + STEP - self.now;
                 sample.remaining = Some(sample.remaining.map_or(wake, |r| r.min(wake)));
             }

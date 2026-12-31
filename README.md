@@ -57,7 +57,7 @@ Sprites remembers **Auto move**, **Always on top** and **Show shadows**. All thr
 
 ### Connected desktops
 
-When the sidebar shows **2 online** or more, throw Pip off either side of your screen. He can land on someone else's desktop, and they can throw him back. If you're the only one online, he wraps around your screen.
+Throw Pip off either side of your screen. With **1 online**, he wraps around to the other side with a trail of stardust. With **2 online** or more, he can land on someone else's desktop, and they can throw him back.
 
 ![Five connected desktops. Pip flies across the middle screen and back while Wisp travels up and down.](docs/Connected.gif)
 
@@ -65,7 +65,9 @@ Throws are one-way. Once Pip leaves, the other desktop decides whether to let hi
 
 Going offline leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect.
 
-You can throw anyone in **Pip & friends**. Custom sprites can travel too if you both have the same files. Each desktop uses its own artwork. A nearby character may turn to watch a visitor arrive.
+You can throw anyone in **Pip & friends**. Custom sprites can travel too if you both have the same files. Each desktop uses its own artwork.
+
+Visitors arrive with the same stardust. A nearby character may turn to watch them land.
 
 Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline.
 
@@ -207,10 +209,10 @@ The [`sprites-engine` package](engine/Cargo.toml) builds the portable [`sprites`
 Two examples render GIFs directly from the simulation without opening desktop windows. Both use new output paths.
 
 - `cargo run --locked --release --example showcase -- <directory> --friends` writes the [gallery](examples/friends/README.md) animations and `Encounters.gif`. In that scene, the six characters make all their own decisions. Use an empty directory.
-- `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and nine other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
+- `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and the other previews into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 
-In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process.
+`Stardust.gif` shows a full-speed throw against light and dark backgrounds. In `Visitors.gif`, Peep lands on Pogo and gets a round trip. In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process.
 
 On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture both pages of the hidden Sprites window at three sizes using only the bundled examples.
 
