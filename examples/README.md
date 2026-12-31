@@ -1,6 +1,6 @@
 # Making a sprite pack
 
-A pack is a JSON definition and the files it refers to. The [Sprite library](../README.md#sprite-library) lists `.spr` characters. A `.spi` usually plays a short effect when another sprite disappears. You can open either file directly.
+A pack is a JSON definition and the files it refers to. The [Library](../README.md#library) lists `.spr` characters. A `.spi` usually plays a short effect when another sprite disappears. You can open either file directly.
 
 ## Try the examples
 

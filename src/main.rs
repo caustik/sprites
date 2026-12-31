@@ -33,17 +33,17 @@ gravity and screen edges. --state and --no-roam apply to the new arrivals.
 Click a sprite to control it with the arrows or WASD. Hold Up to lift, press Space to jump,
 or press Down to drop through a ledge. Click away to let it roam again.
 Drag and release to throw. Right-click for controls. Double-click to say goodbye.
-Choose Open sprites in the tray to open .spr or .spi files.
-Turn off Auto move in the tray to keep physics and keyboard control without roaming.
-The tray also controls Always on top and the sprite limit.
-Browse collections to search, invite sprites or add a local folder.
-Drop files onto the library to invite them, or drop folders to add collections.
-Click a preview to invite a sprite or drag it onto the desktop.
-Surprise me invites one random sprite.
-Setup and the tray save the public network choice. Without a choice, Sprites starts offline.
+Double-click the tray fox for Library. Right-click it for Settings or Exit Sprites.
+Open sprites lets you select .spr or .spi files. Drop files or folders onto the window
+to invite sprites or add collections. Click a preview or drag it onto the desktop.
+Surprise me invites a random sprite from the current selection.
+Settings controls Auto move, Always on top, Sprite limit, Gravity and Screen edges.
+Turn off Auto move to keep physics and keyboard control without roaming.
+Setup and Settings share the public network choice. Without a choice, Sprites starts offline.
+Closing the window leaves the cast playing. Exit Sprites ends the session.
 --relay ADDRESS connects to a specific relay on startup for this session only.
 Use 127.0.0.1:7171 locally or wss://host/v2 for a hosted relay.
-Gravity and screen edge choices in the menus are saved. Flags override them for this session.
+Gravity and screen edge choices are saved. Flags override them for this session.
 --no-roam turns off Roam for this group. --state previews a pose until the first drag.
 Gravity pulls down by default. Choose off to coast or mouse to orbit the pointer.
 Edges bounce by default. Choose wrap-sides to keep the floor, or wrap for all edges.

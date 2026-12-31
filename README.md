@@ -16,7 +16,7 @@ Run the installer to add Sprites to your Start menu. Setup installs it for your 
 
 On your first install, **Join the public Sprites network** starts checked. Anyone online can [throw Pip and friends onto your desktop](#connected-desktops). Your own sprite files stay on this PC. Clear the box before clicking **Install** to stay offline. **Start Sprites when I sign in** is a separate option and starts unchecked.
 
-For an update, exit Sprites using the tray fox, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite files. Signing out and back in can release the DLL if it stays loaded.
+For an update, right-click the tray fox, choose **Exit Sprites**, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite files. Signing out and back in can release the DLL if it stays loaded.
 
 To remove Sprites, use **Settings → Apps → Installed apps**. Removal clears this copy's startup entry, shortcut and Explorer integrations. Your settings and local sprites stay on disk.
 
@@ -29,7 +29,7 @@ cargo build --locked --release
 .\target\release\sprites.exe
 ```
 
-Pip arrives on his own. Click the fox by the clock and choose **Browse collections…** to meet the [rest of the cast](#meet-the-cast). Drag a preview onto the desktop. Choose **Exit Sprites** from the tray to close everyone at once.
+Pip arrives on his own. Double-click the fox by the clock to open **Library** and meet the [rest of the cast](#meet-the-cast). Drag a preview onto the desktop. Choose **Exit Sprites** in the sidebar to close everyone at once.
 
 For a [four-character demo](#meet-the-cast), start with `.\target\release\sprites.exe --demo`.
 
@@ -39,7 +39,7 @@ If you copy the default x64 build to another PC, make sure it has the Visual C++
 
 ## Playing with Pip
 
-Click Pip to take control. He pauses roaming until you click away or switch to another app. Other sprites keep going. Use `--no-roam` for a quiet arrival or turn off **Auto move** in the tray for everyone.
+Click Pip to take control. He pauses roaming until you click away or switch to another app. Other sprites keep going. Use `--no-roam` for a quiet arrival or turn off **Auto move** in **Settings** for everyone.
 
 | Keys | What happens |
 | --- | --- |
@@ -50,7 +50,7 @@ Click Pip to take control. He pauses roaming until you click away or switch to a
 
 A direction key or Space lets you pass through the sides of windows. Flying characters steer in all four directions. Pinned characters stay put. After your computer wakes, press a movement key again to keep steering.
 
-Grab Pip with the left mouse button. Flick and release to throw, or pause before releasing to drop straight down. Double-click to say goodbye with a little heart. The app exits after the last character or effect finishes.
+Grab Pip with the left mouse button. Flick and release to throw, or pause before releasing to drop straight down. Double-click to say goodbye with a little heart. When you’re offline and the Sprites window is closed, the app exits after the last character or effect finishes.
 
 Lower a window quickly and Pip falls, then lands on it again. Raise it and the top edge lifts him. Covered ledges disappear, and maximized windows cover other ledges without adding new ones.
 
@@ -60,42 +60,46 @@ Characters land on each other's visible outlines. Try dropping a fox partly over
 
 ## The tray fox
 
-Click or right-click the fox in the Windows notification area. If you don't see it by the clock, check the hidden icons.
+Double-click the fox by the clock to open [Library](#library). Right-click it for **Settings…** or **Exit Sprites**. If the fox is hidden, check the overflow icons in the Windows notification area.
+
+Both pages share one **Sprites** window. Closing it leaves the characters playing. **Exit Sprites** in the sidebar closes the whole cast and removes the tray icon.
+
+### Settings
+
+Changes take effect immediately. Use **Tab** to move between controls and **Space** or **Enter** to activate one.
 
 - **Auto move** lets sprites wander on their own. Turn it off to let them settle. They still animate, fall, collide and respond to the keyboard. Try sliding a window out from under Pip. Turning it back on respects each character's **Roam** setting, including anyone who arrived while it was off.
 - **Always on top** keeps sprites above ordinary windows. Turn it off to let other windows cover them. You can bring everyone back with the same switch.
-- **Sprite limit** sets how many characters can join you. Lowering the limit keeps everyone already here. You can add more once there's room. Short farewell effects can still play.
+- **Sprite limit** sets how many characters can join you. Drag the slider from 1 to 1,024 or use the arrow keys to adjust it one at a time. Lowering the limit keeps everyone already here. You can add more once there's room. Short farewell effects can still play.
 - **Gravity** and **Screen edges** apply to everyone, including new arrivals.
-- **Open sprites…** lets you select one or more local `.spr` or `.spi` files.
-- **Browse collections…** opens the [sprite library](#sprite-library). Choose **Pip & friends** to invite another Pip.
-- **Surprise me** picks a sprite from your collections.
-- **Network** lets you [connect desktops](#connected-desktops) or go offline. Sprites remembers your choice.
-- **File Explorer…** opens [settings for opening sprites, thumbnails and file icons](#file-explorer-settings).
-- **Exit Sprites** closes the whole cast and removes the tray icon.
+- **Join the public network** lets you [connect desktops](#connected-desktops) or go offline. The sidebar shows the connection status.
+- **Configure…** next to **File Explorer** opens [settings for Open with, thumbnails and file icons](#file-explorer-settings).
 
-Sprites remembers **Auto move** and **Always on top**, both on by default. It also remembers your **Sprite limit**, which starts at the maximum of 128.
+Sprites remembers **Auto move** and **Always on top**, both on by default. It also remembers your **Sprite limit**, which defaults to 1,024.
 
 ### Connected desktops
 
-If you're offline, choose **Network → Online** from the tray to join the public Sprites network. Anyone on the network can be your neighbour. The count includes you. Once the tray says **2 online**, throw Pip off either side. He can land on the other desktop, and someone there can throw him back. With just one desktop online, he wraps around your own screen.
+In **Settings**, turn on **Join the public network**. Anyone on the network can be your neighbour. The count includes you. Once the sidebar says **2 online**, throw Pip off either side. He can land on the other desktop, and someone there can throw him back. With just one desktop online, he wraps around your own screen.
 
 ![Five connected desktops. Pip flies across the middle screen and back while Wisp travels up and down.](docs/Connected.gif)
 
-Throws are one-way. Once Pip leaves, the other desktop decides whether to let him in. A closed edge, a full cast or a dropped connection can cost you a sprite. You can always invite another from the [library](#sprite-library).
+Throws are one-way. Once Pip leaves, the other desktop decides whether to let him in. A closed edge, a full cast or a dropped connection can cost you a sprite. You can always invite another from the [Library](#library).
 
-**Network → Offline** disconnects you and leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect. Setup and the tray share the same choice. If you run Sprites directly with no saved choice, it starts offline.
+Turning off **Join the public network** disconnects you and leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect. Setup remembers the same choice. If you run Sprites directly with no saved choice, it starts offline.
 
 Only Pip, Glint and Wisp from **Pip & friends** can visit. The public relay at `wss://relay.sprites.apu.software/v2` receives the character's identity and [motion and animation data](src/motion/scene/flight.rs). Files, input and window layouts stay on your computer. If everyone is away, the tray fox stays put.
 
-To use a different server, start Sprites with a [local address](#local-relay) or a [secure WebSocket URL](#hosted-relay). The tray shows **Local relay** or **Hosted relay** instead of **Online** for that session. Disconnecting and rejoining uses the same server. Using `--relay` leaves your public network preference alone.
+To use a different server, start Sprites with a [local address](#local-relay) or a [secure WebSocket URL](#hosted-relay). For that session the switch in **Settings** reads **Local relay** or **Hosted relay**. Disconnecting and rejoining uses the same server. Using `--relay` leaves your public network preference alone.
 
 Connecting temporarily opens the sides if you normally use **Bounce**. Going offline restores your previous edges. An edge setting you choose yourself sticks. Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline. Launching with `--edges bounce` skips the automatic public connection for that session only.
 
 If the gap between a window and the edge of the desktop is too narrow for Pip, he slips past that window edge on arrival. The same rule applies when he wraps around your own screen.
 
-### Sprite library
+### Library
 
-Choose **Browse collections…** from the tray. Click a card to invite that character, or drag the animated preview out of the library and let go where you want them to appear. Try releasing Pip just above the title bar. He can land on the library and fall when you slide it out from under him. To cancel a drag, press **Escape** or release inside the library.
+**Library** shows all your sprites. **Collections** are groups within it, including **Pip & friends** and each folder you add. Use **Open sprites…** to open one or more local `.spr` or `.spi` files directly.
+
+Click a card to invite that character, or drag the animated preview out of the library and let go where you want them to appear. Try releasing Pip just above the title bar. He can land on either page of the Sprites window and fall when you slide it out from under him. To cancel a drag, press **Escape** or release inside the library.
 
 The library stays open so you can invite a few more. All 19 characters in **Pip & friends** stay available even if you move or remove every local folder.
 
@@ -103,19 +107,19 @@ Drag local files or folders from Explorer anywhere onto the library. A folder be
 
 Large groups spread out in rows, using more of the screen and smaller gaps as needed. If the artwork still won't fit, the rows overlap. Every character keeps its original pixels.
 
-Select **All sprites** or a collection in the sidebar. Type part of a name to narrow the results. Each card shows its collection so you can tell characters with the same name apart. **Ctrl+F** returns to search. Press **Enter** there to invite the first visible match.
+Select a collection in the sidebar to see just its sprites. Choose **Library** to see them all again. Type part of a name to narrow the results. Each card shows its collection so you can tell characters with the same name apart. **Ctrl+F** returns to search. Press **Enter** there to invite the first visible match.
 
 Scroll with the mouse wheel, the vertical scrollbar or **Page Up** and **Page Down**. Press **Down** from search to move into the grid. Use the arrow keys to move between cards, **Home** or **End** to jump to either end, and **Enter** to invite the focused character.
 
-Right-click a card to see it in **Single view**. Large characters may extend beyond a grid card. Single view makes room for them at their original pixel size, up to the available desktop space. Scroll to browse one character at a time. **Escape** returns to the grid, clears a search or closes the library.
+Right-click a card to see it in **Single view**. Large characters may extend beyond a grid card. Single view makes room for them at their original pixel size, up to the available desktop space. Scroll to browse one character at a time. **Escape** returns to the grid, clears a search or closes the window. Visiting **Settings** and returning keeps your collection, search, view and scroll position.
 
-Use **Add folder** for each local collection you want to keep. Sprites remembers the folders and checks their subfolders for playable `.spr` files in the background. Select the skipped count to see any problems. Choose a folder and **Refresh** after adding or repairing files. **Forget folder** removes the collection from the library. Your files and everyone already on the desktop stay put.
+Use **Add folder…** for each local collection you want to keep. Sprites remembers the folders and checks their subfolders for playable `.spr` files in the background. Select the skipped count to see any problems. Choose a folder and **Refresh** after adding or repairing files. **Forget folder** removes the collection from the library. Your files and everyone already on the desktop stay put.
 
 ### Surprise me
 
-From the tray, **Surprise me** picks one sprite. Each ready collection gets a turn in a shuffled order, so Pip and friends still drop by even if you add hundreds of characters. Within each collection, everyone gets a turn before the next round.
+In **Library**, **Surprise me** picks one sprite. Each ready collection gets a turn in a shuffled order, so Pip and friends still drop by even if you add hundreds of characters. Within each collection, everyone gets a turn before the next round.
 
-In the library, choose a collection or search for a name to narrow the choices before clicking **Surprise me**.
+Choose a collection or search for a name to narrow the choices before clicking **Surprise me**.
 
 ## Right-click controls
 
@@ -124,9 +128,8 @@ In the library, choose a collection or search for a name to narrow the choices b
 - **Duplicate** adds one copy. You can also make five or ten if the whole group fits under your sprite limit.
 - **Say goodbye** plays the final animation and effects. **Remove this sprite** closes just that character immediately.
 - **Remove this type** closes every copy from the same definition immediately. The count includes the one you clicked. It works across separate launches and duplicates. A different file with the same name stays put, as does the built-in Pip when you remove copies of a local `Pip.spr`.
-- **Close all sprites** ends the session. Removing sprites leaves your files and collections alone.
 
-Right-click any character to change gravity or screen edges for everyone. The scene pauses while a menu or file picker is open. Sprites hide over a foreground full-screen window and return when it leaves that screen.
+Removing sprites leaves your files and collections alone. The scene pauses while a menu or file picker is open. Sprites hide over a foreground full-screen window and return when it leaves that screen.
 
 ### Where a sprite came from
 
@@ -136,9 +139,9 @@ When a sprite lists websites, **Open credit link…** lets you choose an address
 
 ## Gravity and screen edges
 
-The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Choosing a setting in either menu saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Individual character controls last only for the current session.
+The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Changing either choice in **Settings** saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Individual character controls last only for the current session.
 
-Launch options temporarily override the saved choices. For example, try `--gravity mouse` and change just **Screen edges** in the tray. The next session uses your previous gravity and your new edges.
+Launch options temporarily override the saved choices. For example, try `--gravity mouse` and change just **Screen edges** in **Settings**. The next session uses your previous gravity and your new edges.
 
 | Setting | Launch option | What happens |
 | --- | --- | --- |
@@ -157,7 +160,7 @@ Mouse gravity pauses roaming on affected characters. Sprites with `disableSprite
 
 The demo brings two foxes, a star named Glint and a flying Wisp. Drag a fox over the star, then release to collect it. Glint turns into a [rising heart](examples/wish.spi). To replay the original encounter, start a fresh session with `--demo --gravity on --edges bounce`.
 
-Open **Browse collections…** to meet [16 more friends](examples/friends/README.md). Try dropping Pip onto Moss, the tortoise. When Moss walks away, Pip falls right off. Double-click a character to see their farewell.
+Open **Library** to meet [16 more friends](examples/friends/README.md). Try dropping Pip onto Moss, the tortoise. When Moss walks away, Pip falls right off. Double-click a character to see their farewell.
 
 ![Pip rides on Moss while Soot naps, Bumble hovers and Rivet marches past.](docs/Neighbours.gif)
 
@@ -179,13 +182,13 @@ Relative paths use the launching process's working directory. If a sprite fails 
 
 ## File Explorer settings
 
-Setup keeps the [three build outputs](#running-from-source) together. Click the tray fox and choose **File Explorer…**. Opening the panel leaves your settings alone. Each checkbox takes effect immediately for your Windows account.
+Setup keeps the [three build outputs](#running-from-source) together. Right-click the tray fox, choose **Settings…**, then click **Configure…** next to **File Explorer**. Opening the panel leaves your settings alone. Each checkbox takes effect immediately for your Windows account.
 
 - **Offer Sprites in Open with** adds Sprites to the choices for `.spr` and `.spi` files. You decide which app opens them by default.
 - **Show thumbnails** displays a pose from the file in larger views.
 - **Show per-file icons** displays a pose or portrait in Details and Small icons.
 
-You can turn each option on or off independently. Browse any local folder in Explorer, even if you haven't added it to the Sprite library. Keep each sprite's images in the locations named by the file. For example, `pip.spr` looks for `pip.png` beside it.
+You can turn each option on or off independently. Browse any local folder in Explorer, even if you haven't added it to your library. Keep each sprite's images in the locations named by the file. For example, `pip.spr` looks for `pip.png` beside it.
 
 Before moving the application files, turn off the integrations you enabled. The command-line controls below are also available.
 
@@ -218,13 +221,13 @@ Two examples render GIFs directly from the simulation without opening desktop wi
 
 In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process. Only the built-in characters loaded with `Original::load` can visit another scene.
 
-On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture the hidden library at three sizes using only the bundled examples.
+On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture both pages of the hidden Sprites window at three sizes using only the bundled examples.
 
 Run `cargo test --locked --release --workspace` from the repository root to test the desktop, Explorer integration and [relay](#local-relay). The tests use bundled art, synthetic fixtures and loopback connections. They need no external packs or Explorer registration. When the `CI` environment variable is set, tests ignore `SPRITES_CORPUS` and `SPRITES_LIBRARY_PREVIEW` so a runner cannot inherit a developer's collection or preview folder.
 
 To check your own packs, set `SPRITES_CORPUS` to the absolute path of a local folder for one invocation of `cargo test --release --test corpus -- --nocapture`. The test reads files in place and follows each pose through a loop or its last frame, including fallback artwork. It checks thumbnails, movement and dismissal, then runs a mixed cast across two simulated displays. Error messages can include local paths. Check the log before sharing it.
 
-Use `cargo test --release --test scene a_full_cast -- --nocapture` for the 128-character stress test with bundled art. Set `SPRITES_SOAK=1` for that invocation to run one simulated hour with repeated display changes, moving windows and keyboard input. Both runs time the simulation and frame sampling, excluding window rendering.
+Use `cargo test --release --test scene a_full_cast -- --nocapture` for the 1,024-character stress test with bundled art. Set `SPRITES_SOAK=1` for that invocation to run one simulated hour with repeated display changes, moving windows and keyboard input. Both runs time the simulation and frame sampling, excluding window rendering.
 
 With the same setting, `cargo test --release --test lifecycle repeated_loads -- --nocapture` reloads Pip 4,096 times in one scene. Each cycle dismisses five copies and checks that Sprites releases their artwork and the hearts they leave behind.
 
@@ -240,7 +243,7 @@ Start `sprites.exe --relay 127.0.0.1:7171` on each desktop. The flag also accept
 
 Without `--listen`, the server uses `127.0.0.1` and the port in `PORT`, defaulting to `7171`. Setting `PORT` alone keeps the server on this computer.
 
-Choose **Network → Local relay** to rejoin after going offline. If the server stops, the tray shows **waiting for relay** until it comes back or you choose **Offline**.
+Turn **Local relay** back on in **Settings** to rejoin after going offline. If the server stops, the sidebar shows **Waiting for relay** until it comes back or you turn the switch off.
 
 ### Hosted relay
 
@@ -321,7 +324,7 @@ Silent setup leaves Sprites closed and never changes the network setting. The ne
 
 On Windows, `cargo build --release -p sprites-thumbnails` builds `sprites_thumbnails.dll` and `sprites-shell.exe`. Run `cargo test --release -p sprites-thumbnails` to exercise the provider and registration in a private registry hive. Neither command registers it with Explorer.
 
-The provider picks a still from a local `.spr` or `.spi` and trims transparent margins. Large and Extra large thumbnails use the largest whole-number zoom that fits the complete pose. A small thumbnail may show a different pose so the whole character fits. Windows can resize cached images when you change views. The desktop and Sprite library keep their usual pixel sizes.
+The provider picks a still from a local `.spr` or `.spi` and trims transparent margins. Large and Extra large thumbnails use the largest whole-number zoom that fits the complete pose. A small thumbnail may show a different pose so the whole character fits. Windows can resize cached images when you change views. The desktop and **Library** keep their usual pixel sizes.
 
 Explorer integration is experimental and opt-in. Run these commands from the folder containing the helper and DLL as the user who will browse the sprites.
 

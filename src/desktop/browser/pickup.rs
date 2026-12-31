@@ -90,7 +90,7 @@ impl Browser {
         }
         let pickup = {
             let v = self.view.borrow();
-            let Some(index) = v.range().nth(slot).filter(|_| v.room) else { return Ok(false) };
+            let Some(index) = v.range().nth(slot).filter(|_| v.settings.room) else { return Ok(false) };
             let Some(image) = v.tiles.get(&index).and_then(|t| t.image.as_ref()) else { return Ok(false) };
             Pickup::new(index, v.catalog.cards[index].pick, source, point, image, v.layout.dpi)
         };

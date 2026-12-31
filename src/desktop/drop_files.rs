@@ -113,7 +113,7 @@ mod tests {
         fs::copy("examples/lights.png", folder.join("lights.png")).unwrap();
 
         let mut library = Library::default();
-        let browser = Browser::new(&library, true, |_, _| Ok(())).unwrap();
+        let browser = Browser::new(&library, Default::default(), |_, _| Ok(())).unwrap();
         send(&browser, &[folder.clone(), star.clone(), second.clone(), folder.clone(), wish.clone()]);
         let selection = browser.take_drop().unwrap().unwrap();
         assert!(browser.take_drop().is_none());
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn invalid_or_oversized_drops_do_not_poison_the_next_invitation() {
-        let browser = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
+        let browser = Browser::new(&Library::default(), Default::default(), |_, _| Ok(())).unwrap();
         let root = std::path::absolute("examples").unwrap();
         let file = root.join("pip.spr");
         send(&browser, &[root.clone(), file.clone(), root.join("pip.png")]);

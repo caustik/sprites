@@ -1,4 +1,4 @@
-//! Explicit, per-user maintenance from the tray or the command line.
+//! Explicit, per-user maintenance from Sprites settings or the command line.
 
 #[cfg(windows)]
 mod settings;

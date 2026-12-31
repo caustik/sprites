@@ -2,7 +2,7 @@
 //! Only the chrome uses logical coordinates. Artwork is composited pixel for pixel.
 
 use super::*;
-use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
+use windows_sys::Win32::UI::Controls::{ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, TBM_GETTHUMBRECT};
 
 const SIDE: u32 = 0x25243f;
 const PAPER: u32 = 0xf6f6fb;
@@ -137,9 +137,14 @@ impl Canvas {
         self.fill([x, y - 2, 2, 6], color);
     }
 
-    fn focus(&self, width: i32, height: i32) {
-        let area = self.rect([3, 3, width - 6, height - 6]);
-        unsafe { DrawFocusRect(self.dc, &area) };
+    fn focus(&self, item: &DRAWITEMSTRUCT, w: i32, h: i32, color: u32) {
+        if item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS {
+            let mark = match item.CtlID as usize {
+                AUTO_MOVE | ON_TOP | NETWORK => [1, h / 2 - 5, 3, 10],
+                _ => [w / 2 - 8, h - 5, 16, 2],
+            };
+            self.round(mark, 1, color);
+        }
     }
 
     fn sprite(&self, image: &RgbaImage, area: RECT) {
@@ -241,13 +246,11 @@ pub(in crate::desktop) fn info_button(item: &DRAWITEMSTRUCT, f: &Fonts) {
         c.fill([0, 0, w + 1, h + 1], WHITE);
         c.round([0, 0, w, h], 8, bg);
         c.text([0, 0, w, h], &text, f.bold, fg, DT_CENTER);
-        if item.itemState & ODS_FOCUS != 0 {
-            c.focus(w, h);
-        }
+        c.focus(item, w, h, fg);
     });
 }
 
-pub(super) fn background(v: &View, dc: HDC) {
+pub(super) fn background(v: &View, dc: HDC, limit: usize) {
     let l = v.layout;
     let (x, right) = (Layout::X, l.width - 24);
     let rect = RECT { left: 0, top: 0, right: px(l.width + 1, l.dpi), bottom: px(l.height + 1, l.dpi) };
@@ -255,16 +258,25 @@ pub(super) fn background(v: &View, dc: HDC) {
         let f = &v.fonts;
         let h = l.height;
         c.fill([0, 0, Layout::SIDE, h + 1], SIDE);
-        c.skyline(h);
+        let groups = v.catalog.groups.len();
+        let [_, add, _, height] = l.logical(ADD, groups);
+        if add + height + 85 < h - 90 {
+            c.skyline(h - 90);
+        }
+        c.fill([16, h - 46, Layout::SIDE - 32, 1], 0x464665);
         c.fill([Layout::SIDE, 0, l.width - Layout::SIDE + 1, h + 1], PAPER);
         unsafe {
             DrawIconEx(c.dc, px(23, l.dpi), px(36, l.dpi) - 12, f.badge, 24, 24, 0, null_mut(), DI_NORMAL);
         }
         c.text([57, 13, 134, 43], "Sprites", f.title, WHITE, 0);
-        c.text([24, 68, 164, 24], "COLLECTIONS", f.small, 0xb3add6, 0);
-        c.text([12, h - 105, Layout::SIDE - 24, 24], "Drop files or folders here", f.small, 0xcac4ed, DT_CENTER);
-        let title = v.group().map_or("All sprites", |g| &g.label);
-        c.text([x, 15, right - x - 247, 42], title, f.title, INK, 0);
+        c.text([24, l.source_top() - 30, 164, 24], "COLLECTIONS", f.small, 0xb3add6, 0);
+        if v.page == Page::Settings {
+            settings_background(c, v, limit);
+            return;
+        }
+        let title = v.group().map_or("Library", |g| &g.label);
+        let open = l.logical(OPEN, groups)[0];
+        c.text([x, 15, open - x - 6, 42], title, f.title, INK, 0);
         let width = right - x - if v.catalog.issues.is_empty() { 0 } else { 108 };
         if v.report {
             c.text([x, 70, width, 40], "Skipped sprites", f.bold, INK, 0);
@@ -292,13 +304,13 @@ pub(super) fn background(v: &View, dc: HDC) {
             };
             c.text([x, (h + 30) / 2, right - x, 36], empty, f.bold, MUTED, DT_CENTER);
         }
-        c.fill([x, h - 60, right - x, 1], 0xe2dfec);
+        c.fill([x, h - 55, right - x, 1], 0xe2dfec);
         let dragging = v.lifted().is_some();
         if !v.local() {
             let hint = if dragging {
                 "Release outside the library"
-            } else if !v.room {
-                "Check Sprite limit in the tray"
+            } else if !v.settings.room {
+                "Check Sprite limit in Settings"
             } else if v.catalog.scanning > 0 {
                 "Reading folders…"
             } else if v.report {
@@ -308,12 +320,12 @@ pub(super) fn background(v: &View, dc: HDC) {
             } else {
                 "Click to invite or drag to desktop"
             };
-            c.text([x, h - 49, 204, 38], hint, f.small, MUTED, 0);
+            c.text([x, h - 47, 204, 38], hint, f.small, MUTED, 0);
         }
         let total = v.catalog.cards.len();
         let text = if dragging {
             "Esc to cancel".into()
-        } else if !v.room {
+        } else if !v.settings.room {
             "Sprite limit reached".to_owned()
         } else if v.report {
             format!("{} skipped", v.catalog.issues.len())
@@ -322,42 +334,207 @@ pub(super) fn background(v: &View, dc: HDC) {
         } else {
             format!("{total} sprites")
         };
-        c.text([right - 154, h - 49, 154, 38], &text, f.small, MUTED, DT_RIGHT);
+        c.text([right - 154, h - 47, 154, 38], &text, f.small, MUTED, DT_RIGHT);
     });
+}
+
+fn settings_background(c: &Canvas, v: &View, limit: usize) {
+    let l = v.layout;
+    let f = &v.fonts;
+    let x = Layout::X;
+    let width = l.width - x - 24;
+    let pad = if l.compact() { 12 } else { 18 };
+    let top = if l.height < 460 { 9 } else { 15 };
+    c.text([x, top, 140, 42], "Settings", f.title, INK, 0);
+    c.text([x + 145, top, width - 145, 42], "Changes are saved automatically", f.small, MUTED, DT_RIGHT);
+    for (first, last) in [(AUTO_MOVE, EDGES), (NETWORK, EXPLORER)] {
+        let [_, y, _, _] = l.settings_row(first);
+        let [_, bottom, _, row] = l.settings_row(last);
+        let height = bottom + row - y;
+        c.round([x, y, width, height], 12, 0xdeddee);
+        c.round([x + 1, y + 1, width - 2, height - 2], 11, WHITE);
+    }
+    for id in [ON_TOP, LIMIT, GRAVITY, EDGES, EXPLORER] {
+        let [_, y, _, _] = l.settings_row(id);
+        c.fill([x + pad, y, width - 2 * pad, 1], 0xecebf4);
+    }
+    for (id, label) in [(LIMIT, "Sprite limit"), (GRAVITY, "Gravity"), (EDGES, "Screen edges")] {
+        let [_, y, _, h] = l.settings_row(id);
+        c.text([x + pad, y, width - 2 * pad, h], label, f.bold, INK, 0);
+        if id == LIMIT {
+            c.text([x + width - pad - 52, y, 52, h], &limit.to_string(), f.bold, PURPLE, DT_RIGHT);
+        } else {
+            let [left, top, _, height] = l.settings_bounds(id);
+            c.round([left - 2, top - 2, x + width - pad - left + 4, height + 4], 8, 0xf1eff9);
+        }
+    }
+    let [_, y, _, h] = l.settings_row(EXPLORER);
+    let copy = if l.compact() { "Open with, thumbnails and icons" } else { "Manage Open with, thumbnails and per-file icons." };
+    c.text([x + pad, y + h / 2 - 23, width - 140, 22], "File Explorer", f.bold, INK, 0);
+    c.text([x + pad, y + h / 2 + 1, width - 140, 20], copy, f.small, MUTED, 0);
+}
+
+// Use the native thumb position so the paint follows Windows hit testing and keyboard input.
+pub(super) fn slider(v: &View, draw: &NMCUSTOMDRAW) {
+    let hwnd = draw.hdr.hwndFrom;
+    let mut thumb = RECT::default();
+    let mut rect = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rect);
+        SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, &mut thumb as *mut RECT as isize);
+    }
+    let focus = unsafe { GetFocus() == hwnd && SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) as u32 & UISF_HIDEFOCUS == 0 };
+    Canvas::draw(draw.hdc, rect, v.layout.dpi, |c, w, h| {
+        let x = logical((thumb.left + thumb.right) / 2, c.dpi);
+        let y = h / 2;
+        c.fill([0, 0, w + 1, h + 1], WHITE);
+        c.round([8, y - 2, w - 16, 4], 2, 0xdedbee);
+        c.round([8, y - 2, x - 8, 4], 2, PURPLE);
+        let accent = if v.hover == LIMIT { 0x5236b1 } else { PURPLE };
+        c.round([x - 8, y - 8, 16, 16], 8, accent);
+        c.round([x - 4, y - 4, 8, 8], 4, WHITE);
+        if focus {
+            c.round([x - 6, y + 10, 12, 2], 1, PURPLE);
+        }
+    });
+}
+
+fn setting(c: &Canvas, v: &View, id: usize, hot: bool, w: i32, h: i32) {
+    let f = &v.fonts;
+    let middle = h / 2;
+    c.fill([0, 0, w + 1, h + 1], WHITE);
+    match id {
+        AUTO_MOVE | ON_TOP | NETWORK => {
+            let (text, on) = v.settings.switch(id);
+            let right = w - 7;
+            let y = if id == NETWORK { middle - 23 } else { middle - 11 };
+            c.text([7, y, w - 62, 22], text, f.bold, if hot { PURPLE } else { INK }, 0);
+            if id == NETWORK {
+                let hint = v.settings.network_hint(v.layout.compact());
+                c.text([7, middle + 1, w - 62, 20], hint, f.small, MUTED, 0);
+            }
+            let accent = if hot {
+                0x5236b1
+            } else if on {
+                PURPLE
+            } else {
+                0x8988a1
+            };
+            c.round([right - 41, middle - 11, 40, 22], 11, accent);
+            if on {
+                c.round([right - 18, middle - 6, 12, 12], 6, WHITE);
+            } else {
+                c.round([right - 40, middle - 10, 38, 20], 10, WHITE);
+                c.round([right - 36, middle - 6, 12, 12], 6, accent);
+            }
+        }
+        GRAVITY..=LAST_EDGE => {
+            let (label, choice) = settings::CHOICES[id - GRAVITY];
+            let selected = v.settings.selected(choice);
+            c.fill([0, 0, w + 1, h + 1], 0xf1eff9);
+            if selected {
+                c.round([0, 0, w, h], 6, 0xd8d1f7);
+                c.round([1, 1, w - 2, h - 2], 5, WHITE);
+            } else if hot {
+                c.round([0, 0, w, h], 6, 0xe6e1fb);
+            }
+            c.text([0, 0, w, h], label, f.small, if selected || hot { 0x5434bd } else { 0x524f70 }, DT_CENTER);
+        }
+        EXPLORER => {
+            c.round([0, 0, w, h], 8, if hot { 0xddd7ff } else { PALE });
+            c.text([0, 0, w, h], "Configure…", f.bold, PURPLE, DT_CENTER);
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn navigation(c: &Canvas, v: &View, id: usize, hot: bool, w: i32, h: i32) {
+    let f = &v.fonts;
+    let active = match id {
+        LIBRARY => v.page == Page::Library && v.scope.is_none(),
+        SETTINGS => v.page == Page::Settings,
+        _ => false,
+    };
+    let bg = if active {
+        0x4b427c
+    } else if hot {
+        0x3c385d
+    } else {
+        SIDE
+    };
+    c.fill([0, 0, w + 1, h + 1], SIDE);
+    c.round([0, 1, w, h - 2], 7, bg);
+    let accent = if active { 0xffdda1 } else { 0xc4bdee };
+    let y = h / 2;
+    let (label, font, color) = match id {
+        LIBRARY => {
+            for (x, dy) in [(12, -6), (19, -6), (12, 1), (19, 1)] {
+                c.fill([x, y + dy, 5, 5], accent);
+            }
+            c.text([w - 43, 0, 32, h], &v.total().to_string(), f.small, 0xccc7f4, DT_RIGHT);
+            ("Library", f.bold, WHITE)
+        }
+        SETTINGS => {
+            c.fill([17, y - 8, 4, 16], accent);
+            c.fill([11, y - 2, 16, 4], accent);
+            for x in [13, 22] {
+                for dy in [-6, 3] {
+                    c.fill([x, y + dy, 3, 3], accent);
+                }
+            }
+            c.round([13, y - 6, 12, 12], 6, accent);
+            c.round([16, y - 3, 6, 6], 3, bg);
+            ("Settings", f.bold, WHITE)
+        }
+        ADD => {
+            c.fill([12, y - 1, 14, 2], accent);
+            c.fill([18, y - 7, 2, 14], accent);
+            ("Add folder…", f.body, 0xdfdcf4)
+        }
+        STATUS => {
+            let dot = match v.settings.connection {
+                Connection::Offline => 0xaaa6c9,
+                Connection::Connecting => 0xffdd99,
+                Connection::Online(_) => 0x6ce6cb,
+            };
+            c.round([13, y - 4, 8, 8], 4, dot);
+            c.text([31, 0, w - 32, h], &tray::status(v.settings.connection), f.small, 0xd7d4ef, 0);
+            return;
+        }
+        EXIT => {
+            c.round([12, y - 6, 14, 14], 7, accent);
+            c.round([14, y - 4, 10, 10], 5, bg);
+            c.fill([16, y - 7, 6, 5], bg);
+            c.fill([18, y - 8, 2, 8], accent);
+            ("Exit Sprites", f.bold, WHITE)
+        }
+        _ => unreachable!(),
+    };
+    c.text([38, 0, w - 48, h], label, font, color, 0);
 }
 
 fn source(c: &Canvas, v: &View, index: usize, selected: bool, w: i32, h: i32) {
     let f = &v.fonts;
-    let (label, count) = if index == 0 {
-        ("All sprites", v.total().to_string())
-    } else if let Some(group) = v.catalog.groups.get(index - 1) {
-        let count = if group.missing { "!".into() } else { group.count.map_or_else(|| "…".into(), |n| n.to_string()) };
-        (group.label.as_str(), count)
-    } else {
-        return;
-    };
+    let Some(group) = v.catalog.groups.get(index) else { return };
+    let count = if group.missing { "!".into() } else { group.count.map_or_else(|| "…".into(), |n| n.to_string()) };
     if selected {
         c.round([0, 1, w, h - 2], 7, 0x4b427c);
     }
     let color = if selected { WHITE } else { 0xdfdcf4 };
     let accent = if selected { 0xffdda1 } else { 0xbcb3eb };
     let y = h / 2 - 6;
-    if index == 0 {
-        for (x, dy) in [(12, 0), (19, 0), (12, 7), (19, 7)] {
-            c.fill([x, y + dy, 5, 5], accent);
-        }
-    } else {
-        c.fill([11, y, 6, 3], accent);
-        c.fill([11, y + 2, 14, 10], accent);
-        c.fill([12, y + 4, 12, 1], SIDE);
-    }
-    c.text([35, 0, w - 76, h], label, if selected { f.bold } else { f.body }, color, 0);
+    c.fill([11, y, 6, 3], accent);
+    c.fill([11, y + 2, 14, 10], accent);
+    c.fill([12, y + 4, 12, 1], SIDE);
+    c.text([38, 0, w - 79, h], &group.label, if selected { f.bold } else { f.body }, color, 0);
     c.text([w - 43, 0, 32, h], &count, f.small, 0xccc7f4, DT_RIGHT);
 }
 
 pub(super) fn grid(v: &View, dc: HDC, rect: RECT) {
     let width = v.card_width(rect.right);
-    let focus = unsafe { GetDlgCtrlID(GetFocus()) } as usize;
+    let focus = unsafe { GetFocus() };
+    let keyboard = !focus.is_null() && unsafe { SendMessageW(focus, WM_QUERYUISTATE, 0, 0) } as u32 & UISF_HIDEFOCUS == 0;
+    let focused = keyboard.then(|| unsafe { GetDlgCtrlID(focus) } as usize);
     Canvas::draw(dc, rect, v.layout.dpi, |c, w, h| {
         c.fill([0, 0, w + 1, h + 1], PAPER);
         for (slot, index) in v.range().enumerate() {
@@ -366,14 +543,14 @@ pub(super) fn grid(v: &View, dc: HDC, rect: RECT) {
                 continue;
             }
             let id = CARD + slot;
-            let hot = v.room && (id == focus || id == v.hover);
+            let hot = v.settings.room && id == v.hover;
             // Draw in card coordinates directly into the shared grid bitmap.
             unsafe {
                 let saved = SaveDC(c.dc);
                 if saved != 0 {
                     IntersectClipRect(c.dc, area.left, area.top, area.right, area.bottom);
                     SetViewportOrgEx(c.dc, area.left, area.top, null_mut());
-                    tile(c, v, index, hot, area);
+                    tile(c, v, index, hot, focused == Some(id), area);
                     RestoreDC(c.dc, saved);
                 }
             }
@@ -381,7 +558,7 @@ pub(super) fn grid(v: &View, dc: HDC, rect: RECT) {
     });
 }
 
-fn tile(c: &Canvas, v: &View, index: usize, hot: bool, area: RECT) {
+fn tile(c: &Canvas, v: &View, index: usize, hot: bool, focused: bool, area: RECT) {
     let Some(data) = v.tiles.get(&index) else { return };
     let Some(card) = v.catalog.cards.get(index) else { return };
     let (width, height) = (area.right - area.left, area.bottom - area.top);
@@ -441,14 +618,15 @@ fn tile(c: &Canvas, v: &View, index: usize, hot: bool, area: RECT) {
     }
     c.text([13, line + 7, w - 62, 22], &card.name, f.bold, INK, 0);
     c.text([13, line + 29, w - 62, 21], &card.source, f.small, MUTED, 0);
-    let accent = if !v.room {
+    let highlight = v.settings.room && (hot || focused);
+    let accent = if !v.settings.room {
         0x9895a8
-    } else if hot {
+    } else if highlight {
         WHITE
     } else {
         PURPLE
     };
-    c.round([w - 42, h - 44, 29, 29], 15, if hot { PURPLE } else { PALE });
+    c.round([w - 42, h - 44, 29, 29], 15, if highlight { PURPLE } else { PALE });
     c.fill([w - 34, h - 30, 13, 2], accent);
     c.fill([w - 29, h - 35, 2, 12], accent);
 }
@@ -457,24 +635,28 @@ pub(super) fn control(v: &View, item: &DRAWITEMSTRUCT) {
     let id = item.CtlID as usize;
     let flags = item.itemState;
     let selected = flags & ODS_SELECTED != 0;
-    let focus = flags & ODS_FOCUS != 0;
     let disabled = flags & ODS_DISABLED != 0;
-    let hot = !disabled && (selected || focus || id == v.hover);
+    let hot = !disabled && (selected || id == v.hover);
     Canvas::draw(item.hDC, item.rcItem, v.layout.dpi, |c, w, h| {
         let f = &v.fonts;
-        c.fill([0, 0, w + 1, h + 1], if id == SOURCES || id == ADD { SIDE } else { PAPER });
         match id {
-            SOURCES => source(c, v, item.itemID as usize, selected, w, h),
+            SOURCES => {
+                c.fill([0, 0, w + 1, h + 1], SIDE);
+                source(c, v, item.itemID as usize, selected, w, h);
+            }
+            LIBRARY | SETTINGS | ADD | EXIT | STATUS => navigation(c, v, id, hot, w, h),
+            AUTO_MOVE..=EXPLORER => setting(c, v, id, hot, w, h),
             CLEAR => {
                 c.fill([0, 0, w, h], WHITE);
                 c.text([0, 0, w, h], "×", f.bold, if hot { PURPLE } else { MUTED }, DT_CENTER);
             }
             _ => {
+                c.fill([0, 0, w + 1, h + 1], PAPER);
                 let (text, bg, fg) = match id {
                     MODE => {
                         (if v.layout.single { "Grid view".into() } else { "Single view".into() }, if hot { 0xddd7ff } else { PALE }, PURPLE)
                     }
-                    ADD => ("＋  Add folder".to_owned(), if hot { 0x5b508c } else { 0x3c385d }, WHITE),
+                    OPEN => ("Open sprites…".to_owned(), if hot { PALE } else { WHITE }, INK),
                     SURPRISE => ("Surprise me".to_owned(), if hot { 0x5236b1 } else { PURPLE }, WHITE),
                     REFRESH => ("Refresh".into(), if hot { PALE } else { PAPER }, PURPLE),
                     FORGET => ("Forget folder".into(), if hot { 0xffe6e6 } else { PAPER }, if hot { 0xa13746 } else { MUTED }),
@@ -486,22 +668,32 @@ pub(super) fn control(v: &View, item: &DRAWITEMSTRUCT) {
                     _ => return,
                 };
                 let bg = if disabled { 0xe6e4ef } else { bg };
-                c.round([0, 0, w, h], 8, bg);
-                if id == SURPRISE && !disabled {
+                if id == OPEN {
+                    c.round([0, 0, w, h], 8, 0xdad8e7);
+                    c.round([1, 1, w - 2, h - 2], 7, bg);
+                } else {
+                    c.round([0, 0, w, h], 8, bg);
+                }
+                let sparkle = id == SURPRISE && !v.layout.compact();
+                if sparkle && !disabled {
                     c.star(16, h / 2 - 1, 0xffe09c);
                     c.fill([22, h / 2 - 6, 2, 2], WHITE);
                 }
-                let x = if id == SURPRISE { 12 } else { 0 };
+                let x = if sparkle { 12 } else { 0 };
                 let font = match id {
                     FORGET | ISSUES | REFRESH => f.small,
+                    _ if v.layout.compact() => f.small,
                     _ => f.bold,
                 };
                 c.text([x, 0, w - x, h], &text, font, if disabled { MUTED } else { fg }, DT_CENTER);
             }
         }
-        if focus && id != SOURCES && id < CARD {
-            c.focus(w, h);
-        }
+        let accent = match id {
+            LIBRARY | SETTINGS | SOURCES | ADD | EXIT | STATUS => 0xc4bdee,
+            SURPRISE => WHITE,
+            _ => PURPLE,
+        };
+        c.focus(item, w, h, accent);
     });
 }
 
@@ -516,8 +708,8 @@ mod tests {
     fn library_previews() {
         let output = crate::test_support::local_path("SPRITES_LIBRARY_PREVIEW");
         let mut library = Library::default();
-        let browser = Browser::new(&library, true, |_, _| Ok(())).unwrap();
-        for (name, width, height) in [("Compact", 654, 413), ("Library", 838, 448), ("Folder", 940, 536)] {
+        let browser = Browser::new(&library, Settings::default(), |_, _| Ok(())).unwrap();
+        for (name, width, height) in [("Compact", 654, 413), ("Library", 872, 553), ("Folder", 940, 536)] {
             if name == "Folder" {
                 browser.add_folders(&mut library, vec![std::path::absolute("examples").unwrap()]).unwrap();
                 library.collections()[1].wait_for_index();
@@ -535,8 +727,9 @@ mod tests {
             }
             browser.animate().unwrap();
             let layout = browser.view.borrow().layout;
-            let [_, top, _, list_height] = layout.bounds(SOURCES);
-            assert!(top + list_height <= layout.bounds(ADD)[1]);
+            let groups = library.collections().len();
+            let [_, top, _, list_height] = layout.bounds(SOURCES, groups);
+            assert!(top + list_height <= layout.bounds(ADD, groups)[1]);
             assert_eq!(browser.view.borrow().catalog.cards.len(), library.collections()[0].wait_for_index().entries.len());
             if let Some(folder) = &output {
                 assert!(folder.is_absolute() && folder.is_dir());
@@ -544,6 +737,12 @@ mod tests {
                 capture(browser.hwnd, rect, dpi, &path);
                 assert!(path.is_file());
             }
+            browser.action(SETTINGS, &library).unwrap();
+            if let Some(folder) = &output {
+                let name = if name == "Library" { "Settings".to_owned() } else { format!("{name}Settings") };
+                capture(browser.hwnd, rect, dpi, &folder.join(format!("{name}.png")));
+            }
+            browser.action(LIBRARY, &library).unwrap();
         }
     }
 

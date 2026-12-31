@@ -89,7 +89,7 @@ impl Open {
         }
         match result as LRESULT {
             ACCEPTED => Ok(()),
-            FULL => bail!("The new sprites would exceed the sprite limit. Check Sprite limit in the tray menu."),
+            FULL => bail!("The new sprites would exceed the sprite limit. Check Sprite limit in Settings."),
             BUSY => bail!("the running Sprites session is busy or closing"),
             _ => bail!("Sprites could not open the requested sprites or pose"),
         }
@@ -121,14 +121,14 @@ impl Drop for Startup {
 }
 
 pub(super) enum Request {
-    Menu(Vec<Pack>),
+    Open(Vec<Pack>),
     Place(Pack, (i32, i32)),
 }
 
 impl Request {
     fn packs(&self) -> &[Pack] {
         match self {
-            Self::Menu(packs) => packs,
+            Self::Open(packs) => packs,
             Self::Place(pack, _) => std::slice::from_ref(pack),
         }
     }
@@ -136,22 +136,22 @@ impl Request {
     fn load(self) -> Pending {
         let result = Cast::load(self.packs());
         match self {
-            Self::Menu(_) => Pending::Menu(result),
-            Self::Place(_, origin) => Pending::Menu(result.map(|cast| Cast { origin: Some(origin), ..cast })),
+            Self::Open(_) => Pending::Open(result),
+            Self::Place(_, origin) => Pending::Open(result.map(|cast| Cast { origin: Some(origin), ..cast })),
         }
     }
 }
 
 enum Pending {
     Launch(Cast, SyncSender<LRESULT>),
-    Menu(Result<Cast>),
+    Open(Result<Cast>),
 }
 
 impl Cast {
     pub(super) fn check_room(&self, scene: &Scene) -> Result<()> {
         ensure!(
             scene.can_add(self.sprites.len()),
-            "This group would exceed the sprite limit ({}). Choose fewer sprites or check Sprite limit in the tray menu.",
+            "This group would exceed the sprite limit ({}). Choose fewer sprites or check Sprite limit in Settings.",
             scene.sprite_limit()
         );
         Ok(())
@@ -167,7 +167,7 @@ impl Pending {
                 let delivered = reply.send(if fits { ACCEPTED } else { FULL }).is_ok();
                 Ok((delivered && fits).then_some(cast))
             }
-            Self::Menu(result) => {
+            Self::Open(result) => {
                 let cast = result?;
                 cast.check_room(scene)?;
                 Ok(Some(cast))
@@ -195,7 +195,7 @@ impl Loader {
         Ok(answer.recv_timeout(Duration::from_secs(4)).unwrap_or(BUSY))
     }
 
-    fn listen(self, menu: Receiver<Request>, ready: SyncSender<io::Result<u32>>) {
+    fn listen(self, picks: Receiver<Request>, ready: SyncSender<io::Result<u32>>) {
         let module = unsafe { GetModuleHandleW(null()) };
         let class = WNDCLASSW { lpfnWndProc: Some(receive), hInstance: module, lpszClassName: CLASS, ..Default::default() };
         LOADER.with(|slot| {
@@ -213,16 +213,16 @@ impl Loader {
             return;
         }
         if ready.send(Ok(unsafe { GetCurrentThreadId() })).is_ok() {
-            LOADER.with(|slot| slot.get().unwrap().pump(menu));
+            LOADER.with(|slot| slot.get().unwrap().pump(picks));
         }
         unsafe { DestroyWindow(window) };
     }
 
-    fn pump(&self, menu: Receiver<Request>) {
+    fn pump(&self, picks: Receiver<Request>) {
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
             if message.message == WAKE && message.hwnd.is_null() {
-                if let Ok(request) = menu.try_recv()
+                if let Ok(request) = picks.try_recv()
                     && self.requests.send(request.load()).is_ok()
                 {
                     unsafe { PostThreadMessageW(self.ui, WAKE, 0, 0) };
@@ -260,7 +260,7 @@ unsafe extern "system" fn receive(hwnd: HWND, message: u32, wp: WPARAM, lp: LPAR
 
 pub(super) struct Inbox {
     requests: Receiver<Pending>,
-    menu: SyncSender<Request>,
+    invitations: SyncSender<Request>,
     thread: u32,
 }
 
@@ -280,10 +280,10 @@ impl Inbox {
         let (send, requests) = mpsc::sync_channel(1);
         let loader = Loader { ui: unsafe { GetCurrentThreadId() }, requests: send };
         let (ready, started) = mpsc::sync_channel(0);
-        let (menu, picks) = mpsc::sync_channel(1);
+        let (invitations, picks) = mpsc::sync_channel(1);
         thread::Builder::new().name("sprite loader".into()).spawn(move || loader.listen(picks, ready))?;
         let thread = started.recv()?.context("creating the sprite receiver")?;
-        Ok(Some((Self { requests, menu, thread }, first)))
+        Ok(Some((Self { requests, invitations, thread }, first)))
     }
 
     pub(super) fn open(&self, request: Request) -> Result<()> {
@@ -292,7 +292,7 @@ impl Inbox {
                 Open::check_path(path)?;
             }
         }
-        ensure!(self.menu.try_send(request).is_ok(), "The sprite loader is busy");
+        ensure!(self.invitations.try_send(request).is_ok(), "The sprite loader is busy");
         ensure!(unsafe { PostThreadMessageW(self.thread, WAKE, 0, 0) } != 0, "Could not wake the sprite loader");
         Ok(())
     }
@@ -376,7 +376,7 @@ mod tests {
         let mut arrivals = super::super::Arrivals::default();
         let area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 640, bottom: 480 };
         let position = (417, 256);
-        for request in [Request::Place(Pack::Pip, position), Request::Menu(vec![Pack::Pip])] {
+        for request in [Request::Place(Pack::Pip, position), Request::Open(vec![Pack::Pip])] {
             let cast = request.load().accept(&scene).unwrap().unwrap();
             arrivals.add(&mut scene, cast, area);
         }
@@ -420,7 +420,7 @@ mod tests {
         assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
         assert_eq!(answer.try_recv().unwrap(), FULL);
         let group = Open { demo: true, ..Default::default() };
-        assert!(Pending::Menu(group.load()).accept(&scene).is_err());
+        assert!(Pending::Open(group.load()).accept(&scene).is_err());
         assert_eq!(scene.frames().count(), Scene::MAX_CHARACTERS - 1);
     }
 

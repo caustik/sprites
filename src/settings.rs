@@ -1,4 +1,4 @@
-//! Menu choices persist independently. A launch can override one without
+//! Desktop preferences persist independently. A launch can override one without
 //! changing what the next session will use.
 
 use sprites::{Gravity, ScreenEdges};
@@ -66,7 +66,7 @@ mod file {
             }
         }
 
-        // Setup uses the same settings and atomic writer as the tray, without
+        // Setup uses the same settings and atomic writer as the app, without
         // creating a desktop or connecting. Never replace an unreadable file.
         pub(crate) fn setup_network(path: PathBuf, choice: Option<bool>) -> Result<Option<bool>> {
             let saved = Self::read(&path)?;
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_choices_survive_relaunch_without_saving_a_gravity_override() {
+    fn desktop_choices_survive_relaunch_without_saving_a_gravity_override() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("settings.json");
         let mut first = scene();
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_and_the_tray_share_one_network_choice() {
+    fn setup_and_the_app_share_one_network_choice() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("Sprites/settings.json");
         assert_eq!(Preferences::setup_network(path.clone(), None).unwrap(), None);
@@ -252,10 +252,25 @@ mod tests {
     }
 
     #[test]
-    fn malformed_tray_values_never_lock_the_user_out() {
+    fn the_default_limit_leaves_room_for_a_full_cast_and_respects_saved_limits() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("settings.json");
-        for limit in ["0", "-1", "1.5", "129", "true", "null"] {
+        let mut world = scene();
+        let mut prefs = Preferences::load(Some(path.clone()), &mut world, &[]);
+        assert_eq!(world.sprite_limit(), 1024);
+        for limit in [1, 128, 513, 1024] {
+            prefs.set_sprite_limit(limit).unwrap();
+            let mut restored = scene();
+            Preferences::load(Some(path.clone()), &mut restored, &[]);
+            assert_eq!(restored.sprite_limit(), limit);
+        }
+    }
+
+    #[test]
+    fn malformed_desktop_preferences_never_lock_the_user_out() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        for limit in ["0", "-1", "1.5", "1025", "true", "null"] {
             fs::write(&path, format!(r#"{{"autoMove":0,"spriteLimit":{limit},"alwaysOnTop":"off","gravity":"off"}}"#)).unwrap();
             let mut world = scene();
             let prefs = Preferences::load(Some(path.clone()), &mut world, &[]);

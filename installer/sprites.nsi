@@ -162,7 +162,7 @@ Function Options
     ${Else}
         StrCpy $Network ""
         EnableWindow $NetworkBox 0
-        StrCpy $1 "Setup couldn't read your settings. Choose Network from the tray after opening Sprites."
+        StrCpy $1 "Setup couldn't read your settings. Right-click the tray fox and choose Settings to go online."
     ${EndIf}
     ${NSD_CreateLabel} 17u 58u 273u 21u "$1"
     Pop $0

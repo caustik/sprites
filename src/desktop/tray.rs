@@ -1,7 +1,7 @@
 //! A hidden top-level window receives Explorer broadcasts even when every
-//! character is hidden. Only the outer desktop loop opens a menu.
+//! character is hidden. The outer desktop loop owns the Sprites window.
 
-use super::{Connection, surfaces::Change};
+use super::{Connection, menu, surfaces::Change};
 use anyhow::{Context, Result, ensure};
 pub(super) use sprites_windows::icon::fox;
 use std::io;
@@ -20,7 +20,7 @@ use windows_sys::core::w;
 const CLASS: *const u16 = w!("Sprites.Tray");
 const ICON: u32 = 1;
 const CALLBACK: u32 = WM_APP + 4;
-const MENU: u32 = WM_APP + 5;
+const ACTIVATE: u32 = WM_APP + 5;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const RETRY: usize = 1;
 static TASKBAR_CREATED: LazyLock<u32> = LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
@@ -38,8 +38,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         }
         CALLBACK => {
             let event = lp as u32 & 0xffff;
-            if (lp as u32 >> 16) == ICON && matches!(event, WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT) {
-                unsafe { PostMessageW(hwnd, MENU, 0, 0) };
+            if (lp as u32 >> 16) == ICON && matches!(event, WM_CONTEXTMENU | WM_LBUTTONDBLCLK | NIN_KEYSELECT) {
+                unsafe { PostMessageW(hwnd, ACTIVATE, event as usize, 0) };
             }
             0
         }
@@ -54,17 +54,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
     }
 }
 
+pub(super) enum Activation {
+    Library,
+    Menu(POINT),
+}
+
 pub(super) struct Tray {
     pub(super) hwnd: HWND,
     settings: Option<Child>,
     connection: Connection,
 }
 
-pub(super) fn caption(label: &str, connection: Connection) -> String {
+pub(super) fn status(connection: Connection) -> String {
     match connection {
-        Connection::Offline => label.to_owned(),
-        Connection::Connecting => format!("{label} (waiting for relay)"),
-        Connection::Online(count) => format!("{label} ({count} online)"),
+        Connection::Offline => "Offline".into(),
+        Connection::Connecting => "Waiting for relay".into(),
+        Connection::Online(count) => format!("{count} online"),
     }
 }
 
@@ -134,7 +139,7 @@ impl Tray {
         let mut data = self.data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = CALLBACK;
-        data.szTip = text(&caption("Sprites", self.connection));
+        data.szTip = text(&format!("Sprites ({})\nDouble-click for Library. Right-click for Settings or Exit.", status(self.connection)));
         let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16);
         data.hIcon = fox(size as usize);
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -153,28 +158,34 @@ impl Tray {
         }
     }
 
-    pub(super) fn menu_point(&self, message: &MSG) -> Option<POINT> {
+    pub(super) fn activation(&self, message: &MSG) -> Option<Activation> {
         if message.hwnd != self.hwnd {
             return None;
         }
-        if message.message == WM_TIMER && message.wParam == RETRY {
-            self.refresh();
+        match message.message {
+            WM_TIMER if message.wParam == RETRY => self.refresh(),
+            ACTIVATE if message.wParam == WM_CONTEXTMENU as usize => return Some(Activation::Menu(message.pt)),
+            ACTIVATE => return Some(Activation::Library),
+            _ => {}
         }
-        if message.message != MENU {
-            return None;
-        }
+        None
+    }
+
+    pub(super) fn menu(&self, fallback: POINT) -> io::Result<Option<super::Command>> {
+        // Keyboard requests may have no pointer near the notification area.
         let id =
             NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: self.hwnd, uID: ICON, ..Default::default() };
         let mut bounds = RECT::default();
-        if unsafe { Shell_NotifyIconGetRect(&id, &mut bounds) } == 0 {
-            Some(POINT { x: (bounds.left + bounds.right) / 2, y: bounds.top })
+        let point = if unsafe { Shell_NotifyIconGetRect(&id, &mut bounds) } == 0 {
+            POINT { x: (bounds.left + bounds.right) / 2, y: bounds.top }
         } else {
-            Some(message.pt)
+            fallback
+        };
+        let selection = menu::tray(self.hwnd, point);
+        if matches!(selection, Ok(None)) {
+            unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.data()) };
         }
-    }
-
-    pub(super) fn dismiss(&self) {
-        unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.data()) };
+        selection
     }
 }
 
@@ -232,6 +243,23 @@ mod tests {
     }
 
     #[test]
+    fn only_double_click_keyboard_and_context_requests_activate_the_window() {
+        // A null receiver posts to this test thread without registering a tray icon.
+        let notify = |icon, event| unsafe {
+            window_proc(null_mut(), CALLBACK, 0, ((icon << 16) | event) as LPARAM);
+            let mut message = MSG::default();
+            (PeekMessageW(&mut message, null_mut(), ACTIVATE, ACTIVATE, PM_REMOVE) != 0).then_some(message.wParam as u32)
+        };
+        for event in [WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT, WM_RBUTTONUP] {
+            assert_eq!(notify(ICON, event), None);
+        }
+        for event in [WM_LBUTTONDBLCLK, NIN_KEYSELECT, WM_CONTEXTMENU] {
+            assert_eq!(notify(ICON + 1, event), None);
+            assert_eq!(notify(ICON, event), Some(event));
+        }
+    }
+
+    #[test]
     fn a_wake_survives_later_display_and_window_notifications() {
         unsafe {
             window_proc(null_mut(), WM_DISPLAYCHANGE, 32, 0);
@@ -265,7 +293,7 @@ mod tests {
     fn library_uses_both_system_icon_sizes() {
         use super::super::Browser;
         use crate::collection::Library;
-        let browser = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
+        let browser = Browser::new(&Library::default(), Default::default(), |_, _| Ok(())).unwrap();
         unsafe {
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(browser.hwnd);
             for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {

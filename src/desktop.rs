@@ -9,13 +9,12 @@ mod menu;
 mod surfaces;
 mod tray;
 
-use crate::collection::Library;
+use crate::collection::{Library, Pick};
 use crate::settings::{Preferences, Setting};
 use crate::{Cast, Open};
-use browser::Browser;
+use browser::{Browser, Page, Settings};
 use instance::{Inbox, Request};
 use keyboard::{FOCUS_CHANGED, Keyboard};
-use menu::Command;
 use std::cell::RefCell;
 use std::collections::{HashMap, hash_map::Entry};
 use std::io;
@@ -30,7 +29,7 @@ use tray::Tray;
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
-use sprites::{Character, Desktop, Id, Scene, ScreenEdges};
+use sprites::{Action, Character, Desktop, Id, Scene, ScreenEdges};
 use sprites_relay::{Client, Connection, Endpoint};
 use windows_sys::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -484,6 +483,31 @@ impl World {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Command {
+    Apply(Id, Action),
+    Info(Id),
+    Setting(Setting),
+    Offline,
+    Relay,
+    AutoMove(bool),
+    AlwaysOnTop(bool),
+    SpriteLimit(usize),
+    Settings,
+    Open,
+    Explorer,
+    CloseBrowser,
+    AddFolder,
+    ForgetFolder(usize),
+    Refresh(usize),
+    Invite(Pick),
+    Place(Pick, (i32, i32)),
+    Farewell(Id),
+    Remove(Id),
+    RemoveType(Id),
+    Quit,
+}
+
 struct Session {
     tray: Tray,
     relay: Option<Endpoint>,
@@ -522,7 +546,7 @@ impl Session {
 
     fn accept_drop(&mut self, selection: drop_files::Selection) -> Result<()> {
         if !selection.packs.is_empty() {
-            self.inbox.open(Request::Menu(selection.packs))?;
+            self.inbox.open(Request::Open(selection.packs))?;
         }
         if !selection.folders.is_empty() {
             self.add_folders(selection.folders)?;
@@ -575,32 +599,22 @@ impl Session {
                 self.preferences.set_always_on_top(enabled).context("Always on top applied but could not be saved")?;
             }
             Command::SpriteLimit(limit) => {
-                scene.set_sprite_limit(limit);
-                self.preferences.set_sprite_limit(scene.sprite_limit()).context("Sprite limit applied but could not be saved")?;
+                if scene.sprite_limit() != limit {
+                    scene.set_sprite_limit(limit);
+                    self.preferences.set_sprite_limit(scene.sprite_limit()).context("Sprite limit applied but could not be saved")?;
+                }
             }
-            Command::Browse => {
-                if self.browser.is_none() {
-                    let shared = Rc::clone(handle);
-                    self.browser = Some(Browser::new(&self.library, scene.can_add(1), move |hwnd, moved| {
-                        // A nested callback must not interrupt an active scene update.
-                        if let Ok(mut world) = shared.try_borrow_mut() {
-                            let elapsed = world.start.elapsed();
-                            let change = if moved { Change::Windows } else { Change::None };
-                            let redraw = world.advance(hwnd, change, elapsed);
-                            world.present(elapsed, redraw)?;
-                        }
-                        Ok(())
-                    })?);
-                }
-                if let Some(browser) = &self.browser {
-                    browser.show();
-                }
+            Command::Settings => {
+                drop(world);
+                self.show(handle, Page::Settings)?;
             }
             Command::CloseBrowser => self.browser = None,
             Command::Explorer => self.tray.explorer()?,
             Command::Open => {
-                if let Some(sprites) = menu::choose_sprites(self.tray.hwnd)? {
-                    self.inbox.open(Request::Menu(sprites))?;
+                if let Some(browser) = &self.browser
+                    && let Some(sprites) = menu::choose_sprites(browser.hwnd)?
+                {
+                    self.inbox.open(Request::Open(sprites))?;
                 }
             }
             Command::AddFolder => {
@@ -624,9 +638,32 @@ impl Session {
                     browser.reload(&self.library)?;
                 }
             }
-            Command::Invite(pick) => self.inbox.open(Request::Menu(vec![self.library.select(pick)?]))?,
+            Command::Invite(pick) => self.inbox.open(Request::Open(vec![self.library.select(pick)?]))?,
             Command::Place(pick, origin) => self.inbox.open(Request::Place(self.library.select(pick)?, origin))?,
             Command::Quit => unsafe { PostQuitMessage(0) },
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, handle: &Rc<RefCell<World>>, page: Page) -> Result<()> {
+        self.keyboard = Keyboard::default();
+        handle.borrow_mut().client.scene.control(None);
+        if self.browser.is_none() {
+            let shared = Rc::clone(handle);
+            let settings = Settings::read(&handle.borrow(), self.relay.as_ref());
+            self.browser = Some(Browser::new(&self.library, settings, move |hwnd, moved| {
+                // A nested callback must not interrupt an active scene update.
+                if let Ok(mut world) = shared.try_borrow_mut() {
+                    let elapsed = world.start.elapsed();
+                    let change = if moved { Change::Windows } else { Change::None };
+                    let redraw = world.advance(hwnd, change, elapsed);
+                    world.present(elapsed, redraw)?;
+                }
+                Ok(())
+            })?);
+        }
+        if let Some(browser) = &self.browser {
+            browser.show(page)?;
         }
         Ok(())
     }
@@ -636,19 +673,17 @@ impl Session {
         let opened = Instant::now();
         let World { client, start, .. } = &mut *world;
         client.advance(opened - *start);
-        let scene = &mut client.scene;
-        if target.is_some_and(|id| scene.get(id).is_none()) {
-            return;
-        }
-        if target.is_none() {
+        let selection = if let Some(id) = target {
+            if client.scene.get(id).is_none() {
+                return;
+            }
+            menu::show(&client.scene, id, owner, point)
+        } else {
             self.keyboard = Keyboard::default();
-            scene.control(None);
-        }
-        let selection = menu::show(&world, target, owner, point, self.relay.as_ref());
+            client.scene.control(None);
+            self.tray.menu(point)
+        };
         drop(world);
-        if target.is_none() {
-            self.tray.dismiss();
-        }
         let result = match selection {
             Ok(Some(command)) => self.command(handle, command),
             Ok(None) => Ok(()),
@@ -657,7 +692,7 @@ impl Session {
         if let Err(error) = result {
             menu::warn(owner, &error);
         }
-        // Exclude time in native menus and file pickers from the scene clock.
+        // Exclude time in the native menu from the scene clock.
         handle.borrow_mut().start += opened.elapsed();
     }
 }
@@ -764,8 +799,15 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
             if message.message == WM_QUIT {
                 return Ok(());
             }
-            if let Some(point) = session.tray.menu_point(&message) {
-                session.menu(&world, None, session.tray.hwnd, point);
+            if let Some(activation) = session.tray.activation(&message) {
+                match activation {
+                    tray::Activation::Library => {
+                        if let Err(error) = session.show(&world, Page::Library) {
+                            menu::warn(session.tray.hwnd, &error);
+                        }
+                    }
+                    tray::Activation::Menu(point) => session.menu(&world, None, session.tray.hwnd, point),
+                }
                 continue;
             }
             if session.info.as_ref().is_some_and(|info| info.handle(&message)) {
@@ -777,7 +819,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
                 let owner = browser.hwnd;
                 let opened = Instant::now();
                 let action = browser.handle(&message, &session.library);
-                let modal = matches!(action, Ok(Some(Command::AddFolder)));
+                let modal = matches!(action, Ok(Some(Command::AddFolder | Command::Open)));
                 let result = match action {
                     Ok(Some(command)) => session.command(&world, command),
                     Ok(None) => Ok(()),
@@ -850,7 +892,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
         }
         let mut wake = duration.into_iter().chain(watch.deadline()).min();
         if let Some(browser) = &session.browser {
-            match browser.update(&session.library, scene.can_add(1), elapsed) {
+            match browser.update(&session.library, Settings::read(&current, session.relay.as_ref()), elapsed) {
                 Ok(Some(deadline)) => wake = Some(wake.map_or(deadline, |other| other.min(deadline))),
                 Ok(None) => {}
                 Err(error) => {
@@ -860,7 +902,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
             }
         }
         wake = wake.into_iter().chain(current.present(elapsed, redraw)?).min();
-        if current.finished() {
+        if session.browser.is_none() && current.finished() {
             return Ok(());
         }
         let delay = wake.map(|deadline| deadline.saturating_sub(current.start.elapsed()));
@@ -970,12 +1012,12 @@ mod tests {
 
     #[test]
     fn group_arrivals_spread_out_before_the_first_physics_step() {
-        for (width, height) in [(1280, 720), (800, 600), (640, 480)] {
+        for (width, height, count) in [(1920, 1080, Scene::MAX_CHARACTERS), (1280, 720, 128), (800, 600, 128), (640, 480, 128)] {
             let desktop = Desktop::new([[-width, -100, 0, height - 100]]).unwrap();
             let work = RECT { left: -width, top: -100, right: 0, bottom: height - 100 };
             let mut scene = Scene::new(desktop);
             let mut arrivals = Arrivals::default();
-            arrivals.add(&mut scene, Cast::load(&vec![Pack::Pip; Scene::MAX_CHARACTERS]).unwrap(), work);
+            arrivals.add(&mut scene, Cast::load(&vec![Pack::Pip; count]).unwrap(), work);
             let mut positions = Vec::<(i32, i32)>::new();
             for (_, (x, y), sample) in scene.frames() {
                 let (w, h) = sample.image.dimensions();
@@ -984,7 +1026,7 @@ mod tests {
                 }
                 positions.push((x, y));
             }
-            assert_eq!(positions.len(), Scene::MAX_CHARACTERS);
+            assert_eq!(positions.len(), count);
         }
 
         let cast = Cast::load(&vec![Pack::Pip; Scene::MAX_CHARACTERS]).unwrap();

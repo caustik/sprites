@@ -446,7 +446,8 @@ fn removing_a_display_keeps_pinned_and_live_characters_reachable_after_sleep() {
 fn a_crowd_on_the_far_display_does_not_change_nearby_collisions() {
     let sprite = Sprite::load("examples/pip.spr").unwrap();
     let trajectory = |extras| {
-        let mut world = Scene::new(Desktop::new([[-1024, 0, 8704, 400]]).unwrap());
+        let right = 3800 + Scene::MAX_CHARACTERS as i32 * 40;
+        let mut world = Scene::new(Desktop::new([[-1024, 0, right, 400]]).unwrap());
         for i in 0..extras {
             // Some of these actors share a column slot with the group near the origin.
             world.add(&sprite, (3800 + i * 40, 365), None, None);
@@ -465,7 +466,10 @@ fn a_crowd_on_the_far_display_does_not_change_nearby_collisions() {
         }
         trace
     };
-    assert_eq!(trajectory(0), trajectory(Scene::MAX_CHARACTERS as i32 - 12));
+    let nearby = trajectory(0);
+    for extras in [127, Scene::MAX_CHARACTERS as i32 - 12] {
+        assert_eq!(nearby, trajectory(extras));
+    }
 }
 
 #[test]
@@ -485,7 +489,7 @@ fn a_full_cast_survives_a_monitor_change_and_releases_every_slot() {
     let count = Scene::MAX_CHARACTERS;
     let mut ids = Vec::new();
     for i in 0..count {
-        let pos = (-1200 + (i % 16) as i32 * 190, 15 + (i / 16) as i32 * 46);
+        let pos = (-1200 + (i % 64) as i32 * 47, 15 + (i / 64) as i32 * 46);
         ids.push(world.add(&pip, pos, None, Some(i as u64 + 17)));
     }
     assert!(!world.can_add(1));

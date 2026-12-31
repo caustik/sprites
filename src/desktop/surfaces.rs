@@ -229,8 +229,8 @@ mod tests {
         use super::super::Browser;
         use crate::collection::Library;
 
-        let library = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
-        let other = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
+        let library = Browser::new(&Library::default(), Default::default(), |_, _| Ok(())).unwrap();
+        let other = Browser::new(&Library::default(), Default::default(), |_, _| Ok(())).unwrap();
         assert!(application_window(library.hwnd, library.hwnd));
         assert!(!application_window(other.hwnd, library.hwnd));
         assert!(!application_window(library.hwnd, null_mut()));

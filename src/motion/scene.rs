@@ -179,7 +179,7 @@ impl Scene {
 
     /// Maximum number of characters admitted by launches and duplication.
     /// Temporary effects can still finish when the scene is full.
-    pub const MAX_CHARACTERS: usize = 128;
+    pub const MAX_CHARACTERS: usize = 1024;
 
     /// Maximum cast size for new arrivals.
     pub fn sprite_limit(&self) -> usize {

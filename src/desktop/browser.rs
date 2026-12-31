@@ -1,17 +1,17 @@
-//! A modeless browser on the desktop message thread. Window callbacks own
-//! layout and scrolling and keep the scene ticking during native moves.
+//! The modeless Sprites window. Both pages share the same desktop surface,
+//! including while Windows runs a nested move or resize loop.
 
 pub(super) mod paint;
 mod pickup;
+mod settings;
 
-use super::drop_files;
-use super::menu::Command;
-use super::tray;
+use super::{Command, Connection, drop_files, tray};
 use crate::Pack;
 use crate::catalog::Catalog;
 use crate::collection::{Library, Pick, Worker};
 use anyhow::{Result, ensure};
 use image::RgbaImage;
+pub(super) use settings::Settings;
 use sprites::Preview;
 use sprites_windows::icon::WindowIcons;
 use std::cell::{Cell, RefCell};
@@ -26,7 +26,10 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETSEL, ODA_FOCUS, ODA_SELECT, SetScrollInfo, WM_MOUSELEAVE};
+use windows_sys::Win32::UI::Controls::{
+    CDDS_PREPAINT, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETSEL, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODA_FOCUS, ODA_SELECT,
+    SetScrollInfo, TB_ENDTRACK, WM_MOUSELEAVE,
+};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -48,8 +51,27 @@ const ISSUES: usize = 18;
 const REPORT: usize = 19;
 const CLEAR: usize = 20;
 const MODE: usize = 21;
+const LIBRARY: usize = 22;
+const SETTINGS: usize = 23;
+const OPEN: usize = 24;
+const STATUS: usize = 25;
+const EXIT: usize = 26;
+const AUTO_MOVE: usize = 27;
+const ON_TOP: usize = 28;
+const LIMIT: usize = 29;
+const GRAVITY: usize = 30;
+const EDGES: usize = GRAVITY + 3;
+const LAST_EDGE: usize = EDGES + 2;
+const NETWORK: usize = LAST_EDGE + 1;
+const EXPLORER: usize = NETWORK + 1;
 const CARD: usize = 100;
 const CAPTION: i32 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    Library,
+    Settings,
+}
 
 enum Shortcut {
     Activate(usize),
@@ -79,8 +101,8 @@ struct Layout {
 impl Layout {
     const SIDE: i32 = 202;
     const X: i32 = Self::SIDE + 24;
-    const Y: i32 = 132;
-    const FOOTER: i32 = 72;
+    const Y: i32 = 128;
+    const FOOTER: i32 = 66;
     const GAP: i32 = 12;
     const LINE: i32 = 36;
 
@@ -94,7 +116,7 @@ impl Layout {
     fn new(width: i32, height: i32, dpi: i32, single: bool, count: usize) -> Self {
         let columns = if single { 1 } else { ((width - Self::X - 12) / 178).max(1) as usize };
         let available = (height - Self::Y - Self::FOOTER).max(1);
-        let step = if single { 1 } else { (available + Self::GAP).min(if count <= columns { 213 } else { 166 }) };
+        let step = if single { 1 } else { (available + Self::GAP).min(if count <= columns || available < 190 { 213 } else { 166 }) };
         Self { width, height, dpi, columns, step, single }
     }
 
@@ -135,17 +157,46 @@ impl Layout {
         RECT { left: stride(column), top, right: stride(column + 1) - gap, bottom: top + px(height, self.dpi) }
     }
 
-    fn source_height(self) -> i32 {
-        if self.height < 398 { 34 } else { 39 }
+    fn compact(self) -> bool {
+        self.width < 758
     }
 
-    fn bounds(self, id: usize) -> [i32; 4] {
+    fn source_height(self) -> i32 {
+        if self.height < 430 { 33 } else { 39 }
+    }
+
+    fn source_top(self) -> i32 {
+        if self.height < 430 { 165 } else { 194 }
+    }
+
+    fn source_rows(self, count: usize) -> i32 {
+        ((self.height - self.source_top() - 137) / self.source_height()).clamp(1, (count as i32).max(1))
+    }
+
+    fn bounds(self, id: usize, groups: usize) -> [i32; 4] {
+        let [x, y, width, height] = self.logical(id, groups);
+        let scale = |n| px(n, self.dpi);
+        [scale(x), scale(y), scale(x + width) - scale(x), scale(y + height) - scale(y)]
+    }
+
+    fn logical(self, id: usize, groups: usize) -> [i32; 4] {
         let (w, h, x) = (self.width, self.height, Self::X);
-        let logical = match id {
-            SOURCES => [12, 100, Self::SIDE - 24, (h - 252).max(80) / self.source_height() * self.source_height()],
-            ADD => [14, h - 143, Self::SIDE - 28, 36],
+        let list = self.source_rows(groups) * self.source_height();
+        let row = self.source_height();
+        match id {
+            LIBRARY => [12, self.source_top() - 2 * row - 43, Self::SIDE - 24, row],
+            SETTINGS => [12, self.source_top() - row - 41, Self::SIDE - 24, row],
+            SOURCES => [12, self.source_top(), Self::SIDE - 24, list],
+            ADD => [12, self.source_top() + list + 3, Self::SIDE - 24, row],
+            STATUS => [12, h - 83, Self::SIDE - 24, 34],
+            EXIT => [12, h - 43, Self::SIDE - 24, 38],
+            OPEN if self.compact() => [w - 313, 20, 99, 36],
+            MODE if self.compact() => [w - 208, 20, 84, 36],
+            SURPRISE if self.compact() => [w - 118, 20, 94, 36],
+            OPEN => [w - 390, 20, 120, 36],
             SURPRISE => [w - 154, 20, 130, 36],
             MODE => [w - 262, 20, 100, 36],
+            AUTO_MOVE..=EXPLORER => self.settings_bounds(id),
             SEARCH => [x + 104, 79, w - x - 169, 22],
             CLEAR => [w - 58, 76, 28, 28],
             REFRESH => [x, h - 46, 76, 32],
@@ -154,8 +205,7 @@ impl Layout {
             REPORT => [x + 14, Self::Y + 12, w - x - 52, h - Self::Y - 98],
             GRID => [x, Self::Y, w - x - 24, h - Self::Y - Self::FOOTER],
             _ => unreachable!(),
-        };
-        logical.map(|n| px(n, self.dpi))
+        }
     }
 }
 
@@ -173,14 +223,15 @@ struct View {
     offset: i32,
     tiles: HashMap<usize, Tile>,
     report: bool,
-    room: bool,
+    page: Page,
+    settings: Settings,
     hover: usize,
     pickup: Option<pickup::Pickup>,
 }
 
 impl View {
     fn range(&self) -> Range<usize> {
-        if self.report {
+        if self.page == Page::Settings || self.report {
             return 0..0;
         }
         self.layout.visible(self.offset, self.catalog.cards.len())
@@ -231,7 +282,7 @@ impl View {
     }
 
     fn invite(&self, index: usize) -> Option<Command> {
-        if !self.room || self.report {
+        if !self.settings.room || self.report {
             return None;
         }
         let card = self.catalog.cards.get(self.range().nth(index)?)?;
@@ -246,7 +297,7 @@ fn paint_client(hwnd: HWND, message: u32, wp: WPARAM, browser: Option<&Browser>)
         && let Ok(view) = browser.view.try_borrow()
     {
         if hwnd == browser.hwnd {
-            paint::background(&view, dc);
+            paint::background(&view, dc, browser.limit());
         } else {
             let mut rect = RECT::default();
             unsafe { GetClientRect(hwnd, &mut rect) };
@@ -321,6 +372,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             PostMessageW(hwnd, ACTION, 0, 0);
             0
         },
+        WM_HSCROLL if lp != 0 && lp as HWND == unsafe { GetDlgItem(hwnd, LIMIT as i32) } => {
+            // Preview the number throughout a drag. Save once on release.
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+                if wp as u16 == TB_ENDTRACK as u16 {
+                    PostMessageW(hwnd, ACTION, LIMIT, 0);
+                }
+            }
+            0
+        }
+        WM_NOTIFY if lp != 0 => {
+            let header = unsafe { &*(lp as *const NMHDR) };
+            if header.idFrom == LIMIT
+                && header.code == NM_CUSTOMDRAW
+                && let Some(view) = browser.and_then(|b| b.view.try_borrow().ok())
+            {
+                let draw = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+                if draw.dwDrawStage == CDDS_PREPAINT {
+                    paint::slider(&view, draw);
+                    return CDRF_SKIPDEFAULT as LRESULT;
+                }
+            }
+            0
+        }
         WM_COMMAND => {
             let id = wp & 0xffff;
             let code = (wp >> 16) as u32;
@@ -435,7 +510,7 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    pub(super) fn new(library: &Library, room: bool, motion: impl Fn(HWND, bool) -> Result<()> + 'static) -> Result<Rc<Self>> {
+    pub(super) fn new(library: &Library, settings: Settings, motion: impl Fn(HWND, bool) -> Result<()> + 'static) -> Result<Rc<Self>> {
         let worker = Worker::start("sprite previews", |pack: Pack, _| pack.load().ok().map(|s| s.preview()))?;
         let module = unsafe { GetModuleHandleW(null()) };
         for (name, proc) in [(CLASS, window_proc as _), (GRID_CLASS, grid_proc as _)] {
@@ -452,13 +527,13 @@ impl Browser {
         }
         let area = super::work_area()?;
         let dpi = unsafe { GetDpiForSystem() } as i32;
-        let width = px(838, dpi).min(area.right - area.left);
-        let height = px(if library.collections().len() == 1 { 448 } else { 564 }, dpi).min(area.bottom - area.top);
+        let width = px(872, dpi).min(area.right - area.left);
+        let height = px(553, dpi).min(area.bottom - area.top);
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_CONTROLPARENT | WS_EX_ACCEPTFILES,
                 CLASS,
-                w!("Sprite library"),
+                w!("Sprites"),
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,
@@ -484,7 +559,8 @@ impl Browser {
             offset: 0,
             tiles: HashMap::new(),
             report: false,
-            room,
+            page: Page::Library,
+            settings,
             hover: 0,
             pickup: None,
         };
@@ -501,6 +577,16 @@ impl Browser {
             error: Cell::default(),
         });
         let create = |id, class, name: &str, style| browser.create(id, class, name, style);
+        create(LIBRARY, w!("BUTTON"), "Library", BS_OWNERDRAW as u32)?;
+        create(SETTINGS, w!("BUTTON"), "Settings", BS_OWNERDRAW as u32)?;
+        for id in AUTO_MOVE..=NETWORK {
+            if id == LIMIT {
+                browser.create_slider(settings.limit)?;
+            } else {
+                create(id, w!("BUTTON"), "", BS_OWNERDRAW as u32)?;
+            }
+        }
+        create(EXPLORER, w!("BUTTON"), "Configure File Explorer…", BS_OWNERDRAW as u32)?;
         let search = create(SEARCH, w!("EDIT"), "", ES_AUTOHSCROLL as u32)?;
         unsafe {
             SendMessageW(search, EM_LIMITTEXT, 256, 0);
@@ -509,8 +595,9 @@ impl Browser {
         create(REPORT, w!("EDIT"), "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32)?;
         for (id, label) in [
             (ADD, "Add folder…"),
-            (SURPRISE, "Surprise me"),
+            (OPEN, "Open sprites…"),
             (MODE, "Single view"),
+            (SURPRISE, "Surprise me"),
             (CLEAR, "Clear search"),
             (ISSUES, "Show skipped sprites"),
             (REFRESH, "Refresh"),
@@ -519,6 +606,9 @@ impl Browser {
             create(id, w!("BUTTON"), label, BS_OWNERDRAW as u32)?;
         }
         create(GRID, GRID_CLASS, "", WS_VSCROLL)?;
+        create(STATUS, w!("BUTTON"), "", BS_OWNERDRAW as u32)?;
+        create(EXIT, w!("BUTTON"), "Exit Sprites", BS_OWNERDRAW as u32)?;
+        browser.sync_settings();
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&browser) as isize) };
         browser.sources();
         browser.arrange()?;
@@ -547,7 +637,7 @@ impl Browser {
                 null(),
             )
         };
-        ensure!(!hwnd.is_null(), "Could not create the library control {id}");
+        ensure!(!hwnd.is_null(), "Could not create Sprites control {id}");
         // Tab order follows sibling order. Append new cards in reading order.
         unsafe { SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         Ok(hwnd)
@@ -557,13 +647,39 @@ impl Browser {
         unsafe { GetDlgItem(self.parent(id), id as i32) }
     }
 
-    pub(super) fn show(&self) {
+    // Tab and arrow navigation are handled here, outside the Windows dialog loop.
+    fn focus_cues(&self, action: u32) {
+        let change = (UISF_HIDEFOCUS << 16) | action;
+        unsafe { SendMessageW(self.hwnd, WM_CHANGEUISTATE, change as usize, 0) };
+    }
+
+    pub(super) fn show(&self, page: Page) -> Result<()> {
+        self.focus_cues(UIS_INITIALIZE);
+        self.switch(page)?;
         unsafe {
             ShowWindow(self.hwnd, if IsIconic(self.hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
             SetForegroundWindow(self.hwnd);
-            SetFocus(self.child(SEARCH));
-            SendMessageW(self.child(SEARCH), EM_SETSEL, 0, -1);
+            let focus = match page {
+                Page::Settings => AUTO_MOVE,
+                Page::Library if self.view.borrow().report => REPORT,
+                Page::Library => SEARCH,
+            };
+            SetFocus(self.child(focus));
+            if focus == SEARCH {
+                SendMessageW(self.child(SEARCH), EM_SETSEL, 0, -1);
+            }
         }
+        Ok(())
+    }
+
+    fn switch(&self, page: Page) -> Result<()> {
+        if self.view.borrow().page != page {
+            self.cancel_pickup();
+            self.view.borrow_mut().page = page;
+            self.sources();
+            self.arrange()?;
+        }
+        Ok(())
     }
 
     pub(super) fn owns(&self, hwnd: HWND) -> bool {
@@ -589,17 +705,18 @@ impl Browser {
         let list = self.child(SOURCES);
         unsafe {
             SendMessageW(list, LB_RESETCONTENT, 0, 0);
-            SendMessageW(list, LB_ADDSTRING, 0, w!("All sprites") as isize);
             for group in &view.catalog.groups {
                 SendMessageW(list, LB_ADDSTRING, 0, wide(&group.label).as_ptr() as isize);
             }
-            SendMessageW(list, LB_SETCURSEL, view.scope.map_or(0, |id| id + 1), 0);
+            let selection = view.scope.filter(|_| view.page == Page::Library);
+            SendMessageW(list, LB_SETCURSEL, selection.unwrap_or(usize::MAX), 0);
         }
     }
 
     pub(super) fn select(&self, library: &Library, scope: Option<usize>) -> Result<()> {
         {
             let mut view = self.view.borrow_mut();
+            view.page = Page::Library;
             view.scope = scope;
             view.offset = 0;
             view.query.clear();
@@ -650,11 +767,12 @@ impl Browser {
         }
         let v = self.view.borrow();
         let layout = v.layout;
-        let issues = !v.catalog.issues.is_empty();
+        let library = v.page == Page::Library;
+        let issues = library && !v.catalog.issues.is_empty();
         let place = |id, visible, enabled| unsafe {
             let hwnd = self.child(id);
             if visible {
-                let [mut x, y, mut width, height] = layout.bounds(id);
+                let [mut x, y, mut width, height] = layout.bounds(id, v.catalog.groups.len());
                 if issues {
                     if id == SEARCH {
                         width -= px(107, layout.dpi);
@@ -675,23 +793,32 @@ impl Browser {
                 SendMessageW(self.child(id), WM_SETFONT, v.fonts.body as usize, 1);
             }
             SendMessageW(self.child(SOURCES), LB_SETITEMHEIGHT, 0, px(layout.source_height(), layout.dpi) as isize);
-            if v.report {
+            if library && v.report {
                 SetWindowTextW(self.child(REPORT), wide(&v.catalog.issues.join("\r\n")).as_ptr());
             }
         }
-        place(SEARCH, !v.report, true);
-        place(CLEAR, !v.query.is_empty() && !v.report, true);
-        place(SOURCES, true, true);
-        place(ADD, true, true);
-        place(REFRESH, v.local(), v.group().is_some_and(|g| g.missing || g.count.is_some()));
-        place(FORGET, v.local(), true);
-        place(SURPRISE, true, v.room && !v.catalog.cards.is_empty() && !v.report);
-        place(MODE, !v.report, v.layout.single || !v.catalog.cards.is_empty());
+        for id in [LIBRARY, SETTINGS, SOURCES, ADD, STATUS, EXIT] {
+            place(id, true, true);
+        }
+        for id in AUTO_MOVE..=EXPLORER {
+            place(id, !library, true);
+        }
+        place(OPEN, library, v.settings.room);
+        place(SEARCH, library && !v.report, true);
+        place(CLEAR, library && !v.query.is_empty() && !v.report, true);
+        place(REFRESH, library && v.local(), v.group().is_some_and(|g| g.missing || g.count.is_some()));
+        place(FORGET, library && v.local(), true);
+        place(SURPRISE, library, v.settings.room && !v.catalog.cards.is_empty() && !v.report);
+        place(MODE, library && !v.report, v.layout.single || !v.catalog.cards.is_empty());
         place(ISSUES, issues, true);
-        place(REPORT, v.report, true);
-        place(GRID, !v.report && !v.catalog.cards.is_empty(), true);
+        place(REPORT, library && v.report, true);
+        place(GRID, library && !v.report && !v.catalog.cards.is_empty(), true);
         unsafe { InvalidateRect(self.hwnd, null(), 0) };
         drop(v);
+        if !library {
+            unsafe { KillTimer(self.hwnd, PREVIEWS) };
+            return Ok(());
+        }
         self.show_cards(focus)
     }
 
@@ -731,7 +858,7 @@ impl Browser {
             }
             let RECT { left, top, right, bottom } = layout.card(width, index, v.offset);
             unsafe {
-                EnableWindow(button, v.room as i32);
+                EnableWindow(button, v.settings.room as i32);
                 if relabel {
                     let card = &v.catalog.cards[index];
                     SetWindowTextW(button, wide(&format!("Invite {} from {}", card.name, card.source)).as_ptr());
@@ -748,7 +875,7 @@ impl Browser {
         }
         if let Some(index) = focus
             && !range.is_empty()
-            && v.room
+            && v.settings.room
         {
             let full = v.focus_range();
             let index = index.clamp(full.start, full.end - 1);
@@ -773,7 +900,7 @@ impl Browser {
         };
         self.arrange()?;
         let range = self.view.borrow().range();
-        if range.contains(&index) {
+        if range.contains(&index) && unsafe { IsWindowVisible(self.hwnd) } != 0 {
             unsafe { SetFocus(self.child(CARD + index - range.start)) };
         }
         Ok(())
@@ -809,7 +936,7 @@ impl Browser {
         {
             let mut v = self.view.borrow_mut();
             let offset = offset.clamp(0, v.layout.limit(v.catalog.cards.len()));
-            if v.report || v.pickup.is_some() || v.offset == offset {
+            if v.page != Page::Library || v.report || v.pickup.is_some() || v.offset == offset {
                 return Ok(());
             }
             v.offset = offset;
@@ -859,7 +986,7 @@ impl Browser {
 
     fn focus_card(&self, index: usize) -> Result<()> {
         let v = self.view.borrow();
-        if index >= v.catalog.cards.len() || !v.room {
+        if index >= v.catalog.cards.len() || !v.settings.room {
             return Ok(());
         }
         let offset = v.layout.reveal(v.offset, index);
@@ -873,12 +1000,25 @@ impl Browser {
     fn action(&self, id: usize, library: &Library) -> Result<Option<Command>> {
         match id {
             0 => return Ok(Some(Command::CloseBrowser)),
+            SETTINGS | STATUS => self.switch(Page::Settings)?,
+            LIBRARY => {
+                if self.view.borrow().page == Page::Settings {
+                    self.switch(Page::Library)?;
+                } else if self.view.borrow().scope.is_some() {
+                    self.select(library, None)?;
+                }
+            }
+            EXIT => return Ok(Some(Command::Quit)),
+            ADD => return Ok(Some(Command::AddFolder)),
             SOURCES => {
                 let selection = unsafe { SendMessageW(self.child(SOURCES), LB_GETCURSEL, 0, 0) };
                 if selection >= 0 {
-                    self.select(library, (selection as usize).checked_sub(1))?;
+                    self.select(library, Some(selection as usize))?;
                 }
             }
+            AUTO_MOVE..=EXPLORER if self.view.borrow().page == Page::Settings => return Ok(self.setting_command(id)),
+            _ if self.view.borrow().page != Page::Library => return Ok(None),
+            OPEN => return Ok(self.view.borrow().settings.room.then_some(Command::Open)),
             SEARCH => {
                 let mut text = [0; 257];
                 let len = unsafe { GetWindowTextW(self.child(SEARCH), text.as_mut_ptr(), text.len() as i32) };
@@ -896,7 +1036,6 @@ impl Browser {
                 SetWindowTextW(self.child(SEARCH), w!(""));
                 SetFocus(self.child(SEARCH));
             },
-            ADD => return Ok(Some(Command::AddFolder)),
             REFRESH | FORGET => {
                 let v = self.view.borrow();
                 if let Some(group) = v.scope.filter(|_| v.local()) {
@@ -906,14 +1045,14 @@ impl Browser {
             SURPRISE => {
                 let v = self.view.borrow();
                 if !v.query.is_empty() {
-                    if v.catalog.cards.is_empty() || !v.room {
+                    if v.catalog.cards.is_empty() || !v.settings.room {
                         return Ok(None);
                     }
                     let card = &v.catalog.cards[fastrand::usize(..v.catalog.cards.len())];
                     return Ok(Some(Command::Invite(card.pick)));
                 }
                 let pick = v.scope.map_or(Pick::Surprise, Pick::SurpriseFrom);
-                return Ok(v.room.then_some(Command::Invite(pick)));
+                return Ok(v.settings.room.then_some(Command::Invite(pick)));
             }
             MODE => self.toggle_view(None)?,
             ISSUES => {
@@ -931,6 +1070,13 @@ impl Browser {
         use Shortcut::{Activate, Card, Focus, Scroll};
         let v = self.view.borrow();
         Some(match key {
+            VK_RETURN if id >= ADD && id != REPORT && id != LIMIT => Activate(id),
+            VK_ESCAPE if v.page == Page::Settings => Activate(0),
+            VK_LEFT | VK_RIGHT if (GRAVITY..=LAST_EDGE).contains(&id) => {
+                let first = if id < EDGES { GRAVITY } else { EDGES };
+                Focus(first + (id - first + if key == VK_LEFT { 2 } else { 1 }) % 3)
+            }
+            _ if v.page == Page::Settings => return None,
             VK_ESCAPE if v.report => Activate(ISSUES),
             VK_ESCAPE if v.layout.single => Activate(MODE),
             VK_ESCAPE if !v.query.is_empty() => Activate(CLEAR),
@@ -938,7 +1084,6 @@ impl Browser {
             VK_F if !v.report && unsafe { GetKeyState(VK_CONTROL.into()) } < 0 => Focus(SEARCH),
             VK_F5 if v.local() => Activate(REFRESH),
             VK_RETURN if id == SEARCH => Activate(CARD + v.focus_range().start - v.range().start),
-            VK_RETURN if id >= ADD && id != REPORT => Activate(id),
             VK_NEXT | VK_PRIOR if id != SOURCES && !v.report => Scroll(if key == VK_NEXT { SB_PAGEDOWN } else { SB_PAGEUP }),
             VK_DOWN if id == SEARCH && !v.tiles.is_empty() => Card(v.focus_range().start),
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END if id >= CARD => {
@@ -962,6 +1107,13 @@ impl Browser {
 
     pub(super) fn handle(&self, msg: &MSG, library: &Library) -> Result<Option<Command>> {
         let id = unsafe { GetDlgCtrlID(msg.hwnd) } as usize;
+        match msg.message {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => self.focus_cues(UIS_SET),
+            WM_KEYDOWN if matches!(msg.wParam as u16, VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END) => {
+                self.focus_cues(UIS_CLEAR)
+            }
+            _ => {}
+        }
         if self.view.borrow().pickup.is_some() {
             match msg.message {
                 WM_LBUTTONUP | WM_MOUSEMOVE => {
@@ -982,11 +1134,11 @@ impl Browser {
         match msg.message {
             ACTION => return self.action(msg.wParam, library),
             WM_LBUTTONDOWN if id >= CARD && self.begin_pickup(msg, id - CARD)? => return Ok(None),
-            WM_RBUTTONUP | WM_CONTEXTMENU if id >= CARD => {
+            WM_RBUTTONUP | WM_CONTEXTMENU if id >= CARD && self.view.borrow().page == Page::Library => {
                 self.toggle_view(Some(id - CARD))?;
                 return Ok(None);
             }
-            WM_MOUSEWHEEL if id != REPORT => {
+            WM_MOUSEWHEEL if id != REPORT && self.view.borrow().page == Page::Library => {
                 // With focus-based wheel routing the sidebar can still own the
                 // keyboard while the pointer is already over the results.
                 let point = POINT { x: msg.lParam as i16 as i32, y: (msg.lParam >> 16) as i16 as i32 };
@@ -1061,17 +1213,25 @@ impl Browser {
         Ok(None)
     }
 
-    pub(super) fn update(&self, library: &Library, room: bool, now: Duration) -> Result<Option<Duration>> {
+    pub(super) fn update(&self, library: &Library, settings: Settings, now: Duration) -> Result<Option<Duration>> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return Ok(None);
         }
-        if self.view.borrow().room != room {
-            self.cancel_pickup();
-            self.view.borrow_mut().room = room;
-            self.arrange()?;
+        let previous = self.view.borrow().settings;
+        if previous != settings {
+            self.view.borrow_mut().settings = settings;
+            if previous.limit != settings.limit {
+                self.set_limit(settings.limit);
+            }
+            self.sync_settings();
+            // A change in the online count should never reposition the grid.
+            if previous.room != settings.room {
+                self.cancel_pickup();
+                self.arrange()?;
+            }
         }
         let pending = self.view.borrow().catalog.scanning;
         if pending > 0
@@ -1087,7 +1247,7 @@ impl Browser {
     // move/size and scrollbar loops. Still artwork needs no timer.
     fn animate(&self) -> Result<()> {
         unsafe { KillTimer(self.hwnd, PREVIEWS) };
-        if unsafe { IsIconic(self.hwnd) } != 0 {
+        if unsafe { IsIconic(self.hwnd) } != 0 || self.view.borrow().page == Page::Settings {
             return Ok(());
         }
         let now = self.opened.elapsed();
@@ -1149,6 +1309,46 @@ mod tests {
     use crate::catalog::Card;
 
     #[test]
+    fn switching_pages_preserves_the_collection_search_view_and_scroll_position() {
+        let library = Library::default();
+        let browser = Browser::new(&library, Settings::default(), |_, _| Ok(())).unwrap();
+        let activate = |id| browser.action(id, &library).unwrap();
+        let shown = |id| unsafe { GetWindowLongW(browser.child(id), GWL_STYLE) as u32 & WS_VISIBLE != 0 };
+        unsafe {
+            SendMessageW(browser.child(SOURCES), LB_SETCURSEL, 0, 0);
+        }
+        activate(SOURCES);
+        unsafe { SetWindowTextW(browser.child(SEARCH), w!("i")) };
+        activate(SEARCH);
+        activate(MODE);
+        browser.scroll(SB_BOTTOM as usize).unwrap();
+        let index = browser.view.borrow().offset;
+        assert!(index > 0);
+        let invite = activate(CARD);
+        assert!(matches!(invite, Some(Command::Invite(_))));
+        activate(SETTINGS);
+        assert!(shown(NETWORK) && !shown(SEARCH) && !shown(GRID));
+        assert_eq!(activate(CARD), None);
+        assert_eq!(activate(OPEN), None);
+        browser.scroll(SB_TOP as usize).unwrap();
+        activate(LIBRARY);
+        assert!(shown(SEARCH) && shown(GRID) && !shown(NETWORK));
+        {
+            let view = browser.view.borrow();
+            assert_eq!(view.scope, Some(0));
+            assert_eq!(view.query, "i");
+            assert!(view.layout.single);
+            assert_eq!(view.offset, index);
+        }
+        assert_eq!(activate(CARD), invite);
+        activate(LIBRARY);
+        assert!(browser.view.borrow().scope.is_none());
+        assert!(browser.view.borrow().query.is_empty());
+        assert_eq!(activate(EXIT), Some(Command::Quit));
+        assert_eq!(activate(0), Some(Command::CloseBrowser));
+    }
+
+    #[test]
     fn scrolling_exposes_partial_rows_and_reaches_every_card() {
         for (width, height) in [(638, 374), (822, 525), (1084, 661), (1890, 1080)] {
             for count in [0, 1, 3, 17, 117] {
@@ -1163,7 +1363,7 @@ mod tests {
                             assert!((0..=limit).contains(&offset));
                             assert!(layout.visible(offset, count).contains(&index));
                             let card = layout.card(500, index, offset);
-                            assert!(card.top >= 0 && card.bottom <= layout.bounds(GRID)[3]);
+                            assert!(card.top >= 0 && card.bottom <= layout.bounds(GRID, 1)[3]);
                         }
                     }
                 }
@@ -1175,7 +1375,7 @@ mod tests {
     fn a_native_move_keeps_ticking_even_after_the_ledge_stops_moving() {
         let ticks = Rc::new(RefCell::new(Vec::new()));
         let record = Rc::clone(&ticks);
-        let browser = Browser::new(&Library::default(), true, move |hwnd, moved| {
+        let browser = Browser::new(&Library::default(), Settings::default(), move |hwnd, moved| {
             record.borrow_mut().push((hwnd, moved));
             Ok(())
         })
@@ -1194,7 +1394,7 @@ mod tests {
 
     #[test]
     fn native_resize_and_scroll_work_without_the_outer_message_loop() {
-        let browser = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
+        let browser = Browser::new(&Library::default(), Settings::default(), |_, _| Ok(())).unwrap();
         let grid = browser.child(GRID);
         let built_ins = browser.view.borrow().catalog.cards.len();
         let mut guests = (built_ins..4000).map(|entry| Card {

@@ -1,13 +1,14 @@
 //! Sweep in relative coordinates, first over frame bounds, then over occupied runs.
 //! A throw can cross a one-pixel item between two ticks.
 
-use super::scene::Member;
+use super::scene::{Member, Scene};
 use super::{BOUNCE_THRESHOLD, Character, Desktop, Duration, Point};
 use crate::terrain::Rect;
 
 // One bit per earlier actor in contact order. Distant columns can share a
 // slot because collide still checks the exact swept ranges before contact.
 const COLUMN_COUNT: usize = 64;
+const BLOCK_SIZE: usize = u128::BITS as usize;
 struct Columns([u128; COLUMN_COUNT]);
 
 impl Columns {
@@ -30,7 +31,7 @@ impl Columns {
 
 pub(super) fn resolve(members: &mut [Member], order: &[usize], desktop: &Desktop, time: Duration) {
     // Small scenes need no index. Temporary effects can exceed the cast limit.
-    if order.len() < 16 || order.len() > u128::BITS as usize {
+    if order.len() < 16 || order.len() > Scene::MAX_CHARACTERS {
         for (index, &i) in order.iter().enumerate() {
             for &j in &order[..index] {
                 let [a, b] = members.get_disjoint_mut([j, i]).unwrap();
@@ -39,21 +40,26 @@ pub(super) fn resolve(members: &mut [Member], order: &[usize], desktop: &Desktop
         }
         return;
     }
-    let mut columns = Columns([0; COLUMN_COUNT]);
+    // Each block tracks 128 consecutive actors. Visit the blocks and their
+    // set bits in contact order so a shove still affects every later pair.
+    let mut blocks = [const { Columns([0; COLUMN_COUNT]) }; Scene::MAX_CHARACTERS.div_ceil(BLOCK_SIZE)];
     for (index, &i) in order.iter().enumerate() {
-        let mut bits = columns.candidates(&members[i]);
-        while bits != 0 {
-            let slot = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            let [a, b] = members.get_disjoint_mut([order[slot], i]).unwrap();
-            if a.collide(b, desktop, time) {
-                // A shove or change of pose can reach another column.
-                // Keep the new occupants, but never revisit an earlier pair.
-                columns.insert(a, slot);
-                bits = columns.candidates(b) & (u128::MAX << (slot + 1));
+        let block = index / BLOCK_SIZE;
+        for (n, columns) in blocks[..=block].iter_mut().enumerate() {
+            let mut bits = columns.candidates(&members[i]);
+            while bits != 0 {
+                let slot = bits.trailing_zeros();
+                bits &= bits - 1;
+                let j = order[n * BLOCK_SIZE + slot as usize];
+                let [a, b] = members.get_disjoint_mut([j, i]).unwrap();
+                if a.collide(b, desktop, time) {
+                    // A shove or change of pose can reach another column.
+                    columns.insert(a, slot as usize);
+                    bits = columns.candidates(b) & u128::MAX.checked_shl(slot + 1).unwrap_or(0);
+                }
             }
         }
-        columns.insert(&members[i], index);
+        blocks[block].insert(&members[i], index % BLOCK_SIZE);
     }
 }
 
