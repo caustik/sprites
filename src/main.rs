@@ -279,6 +279,34 @@ mod tests {
     }
 
     #[test]
+    fn bundled_walkers_keep_a_foot_on_the_window() {
+        use sprites::{Controls, Desktop, Window};
+
+        let ledge = Window { id: 1, bounds: [50, 200, 1950, 400], solid: true };
+        let friends = FRIENDS.iter().enumerate().map(|(i, friend)| (friend.name, Pack::Friend(i)));
+        for (name, pack) in std::iter::once(("Pip", Pack::Pip)).chain(friends) {
+            let sprite = pack.load().unwrap();
+            let mut scene = Scene::new(Desktop::new([[0, 0, 2000, 480]]).unwrap().with_windows(vec![ledge]));
+            let y = ledge.bounds[1] - sprite.dimensions().1 as i32;
+            let id = scene.add(&sprite, (900, y), None, None);
+            // Two seconds of walking and four at rest cover the longest cycles in both directions.
+            for ms in (0..12_000).step_by(8) {
+                let keys = Controls { right: ms < 2000, left: (6000..8000).contains(&ms), ..Controls::default() };
+                scene.control(Some((id, keys)));
+                let now = Duration::from_millis(ms + 8);
+                scene.advance(now);
+                let pose = scene.get(id).unwrap().pose();
+                if matches!(pose, State::Fly(_)) {
+                    break;
+                }
+                let (_, (_, top), frame) = scene.frames().next().unwrap();
+                assert_eq!(top, y, "{name} {pose:?} at {now:?}");
+                assert!(frame.image.rows().next_back().unwrap().any(|pixel| pixel[3] != 0), "{name} {pose:?} at {now:?}");
+            }
+        }
+    }
+
+    #[test]
     fn friends_take_keyboard_control_wrap_locally_and_play_their_farewells() {
         use sprites::{Controls, Desktop, ScreenEdges};
 

@@ -61,6 +61,8 @@ Use `--state` to preview an animation in place until you drag the character. Cli
 
 By default each frame's nontransparent pixels determine contact with other sprites, including pickups. Holes stay open. The renderer keeps a stable canvas across animation frames. Desktop and application window edges still use that canvas.
 
+Keep a walker's planted foot on the bottom row of the fitted canvas. A jump that extends lower can leave a gap under every step. [Tumble](friends/Tumble.spr) uses `"offsY": "1"` in the default state to move his paws down one pixel and `"offsY": "0"` on both jumps to keep his spin in place.
+
 To give a character the same collision shape in every pose, add `fixtures` to `SPRITE_STATE_DEFAULT`. Each rectangle uses string values for `x`, `y`, `w` and `h`. Measure from the top left of the fitted canvas in source pixels. Width and height must be positive. The pack's whole-number enlargement applies to the rectangles too. They stay in place when the artwork flips.
 
 ```json

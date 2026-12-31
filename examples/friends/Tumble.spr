@@ -7,7 +7,7 @@
         "actions": ["walk", "death"],
         "flags": ["isCollector", "doFadeOut"]
     },
-    "SPRITE_STATE_DEFAULT": { "uri": "Tumble.png", "cropW": "48", "cropH": "48", "walkMultiplier": "1.42" },
+    "SPRITE_STATE_DEFAULT": { "uri": "Tumble.png", "cropW": "48", "cropH": "48", "offsY": "1", "walkMultiplier": "1.42" },
 
     "SPRITE_STATE_STAND_RIGHT": { "isChain": "1", "frameDelay": "550", "cropY": "0" },
     "SPRITE_STATE_STAND_RIGHT_0": { "cropX": "0" },
@@ -49,7 +49,7 @@
     "SPRITE_STATE_WALK_LEFT_6": { "cropX": "288" },
     "SPRITE_STATE_WALK_LEFT_7": { "cropX": "336" },
 
-    "SPRITE_STATE_JUMP_RIGHT": { "isChain": "1", "frameDelay": "54", "cropY": "96" },
+    "SPRITE_STATE_JUMP_RIGHT": { "isChain": "1", "frameDelay": "54", "cropY": "96", "offsY": "0" },
     "SPRITE_STATE_JUMP_RIGHT_0": { "cropX": "0" },
     "SPRITE_STATE_JUMP_RIGHT_1": { "cropX": "48" },
     "SPRITE_STATE_JUMP_RIGHT_2": { "cropX": "96" },
@@ -59,7 +59,7 @@
     "SPRITE_STATE_JUMP_RIGHT_6": { "cropX": "288" },
     "SPRITE_STATE_JUMP_RIGHT_7": { "cropX": "336" },
 
-    "SPRITE_STATE_JUMP_LEFT": { "isChain": "1", "frameDelay": "54", "cropY": "96", "flipX": "1" },
+    "SPRITE_STATE_JUMP_LEFT": { "isChain": "1", "frameDelay": "54", "cropY": "96", "offsY": "0", "flipX": "1" },
     "SPRITE_STATE_JUMP_LEFT_0": { "cropX": "0" },
     "SPRITE_STATE_JUMP_LEFT_1": { "cropX": "48" },
     "SPRITE_STATE_JUMP_LEFT_2": { "cropX": "96" },
