@@ -141,6 +141,7 @@ impl Scene {
         let i = self.members.len() - 1;
         self.members[i].body.position = Point { x: at.x + flight.travel[0], y: at.y + flight.travel[1] };
         self.enter(i, Point::default());
+        self.welcome(i);
         self.finish(self.tick);
         Some(id)
     }

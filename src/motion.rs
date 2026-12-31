@@ -343,6 +343,9 @@ impl Character {
         if !self.physics() {
             return;
         }
+        if let Some(roam) = &mut self.roam {
+            roam.hop = None;
+        }
         self.support = None;
         self.velocity = velocity;
         self.update_pose(desktop, self.supported(desktop) && velocity.y == 0.0, now);

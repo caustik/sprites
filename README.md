@@ -33,6 +33,8 @@ Pip can cross shared monitor edges. If you disconnect a display, even pinned cha
 
 Characters land on each other's visible outlines. Try dropping a fox partly over another fox's shoulder or walking out from under a stack. A throw can transfer momentum to another character. A character with `isCollector` picks up a character marked `isItem`. The `disableSpriteCollide` flag lets a sprite pass through the others.
 
+Try dropping Peep onto a resting Pogo. Give him a moment to notice the passenger. Pip sometimes runs after a low-flying Bumble, and Soot may curl up beside Moss. Leave **Auto move** and downward gravity on to see these encounters.
+
 ## The tray fox
 
 Double-click the fox by the clock to open [Library](#library). Right-click it for **Settings…** or **Exit Sprites**. If the fox is hidden, check the overflow icons in the Windows notification area.
@@ -63,7 +65,7 @@ Throws are one-way. Once Pip leaves, the other desktop decides whether to let hi
 
 Going offline leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect.
 
-You can throw anyone in **Pip & friends**. Custom sprites can travel too if you both have the same files. Each desktop uses its own artwork.
+You can throw anyone in **Pip & friends**. Custom sprites can travel too if you both have the same files. Each desktop uses its own artwork. A nearby character may turn to watch a visitor arrive.
 
 Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline.
 
@@ -204,7 +206,7 @@ The [`sprites-engine` package](engine/Cargo.toml) builds the portable [`sprites`
 
 Two examples render GIFs directly from the simulation without opening desktop windows. Both use new output paths.
 
-- `cargo run --locked --release --example showcase -- <directory> --friends` writes 16 individual animations and four scenes with Pip for the [gallery](examples/friends/README.md). Use an empty directory.
+- `cargo run --locked --release --example showcase -- <directory> --friends` writes the [gallery](examples/friends/README.md) animations and `Encounters.gif`. In that scene, the six characters make all their own decisions. Use an empty directory.
 - `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and nine other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 

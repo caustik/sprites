@@ -4,6 +4,7 @@
             { "description": "Pip & friends by Aaron (caustik), APU Software, LLC", "url": "https://apu.software/" },
             { "description": "Tumble artwork · CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/" }
         ],
+        "personality": "bouncy",
         "actions": ["walk", "death"],
         "flags": ["isCollector", "doFadeOut"]
     },

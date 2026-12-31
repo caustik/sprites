@@ -107,6 +107,7 @@ impl Clip {
 // Pack capabilities are independent of the current instance's choices.
 #[derive(Clone, Copy)]
 struct Behavior {
+    personality: roam::Personality,
     fixed: bool,
     ignore_windows: bool,
     ignore_sprites: bool,

@@ -182,7 +182,29 @@ fn arcade(path: &Path, pip: &Sprite, [button, orbit, reel, biscuit]: &[Sprite; 4
     })
 }
 
+// Let the same autonomous decisions that drive the desktop direct the entire scene.
+fn encounters(path: &Path) -> Result<()> {
+    use sprites::Original::*;
+
+    let song = Window { id: 1, solid: true, bounds: [14, 126, 196, 214] };
+    let shore = Window { id: 2, solid: true, bounds: [281, 112, 464, 196] };
+    let mut scene = Scene::new(layout(&[song, shore]));
+    for (who, x, bottom, seed) in
+        [(Pip, 34, 126, 3), (Bumble, 140, 51, 7), (Moss, 319, 112, 3), (Soot, 385, 112, 2), (Pogo, 213, FLOOR, 2), (Peep, 217, 144, 8)]
+    {
+        let sprite = who.load()?;
+        scene.add(&sprite, (x, bottom - sprite.dimensions().1 as i32), None, Some(seed));
+    }
+    render(path, 214, |frame, tick, now| {
+        scene.advance(now);
+        frame.window(song, tick);
+        frame.window(shore, tick);
+        frame.draw(&scene);
+    })
+}
+
 pub(super) fn record(folder: &Path) -> Result<()> {
+    encounters(&folder.join("Encounters.gif"))?;
     let pip = Sprite::load("examples/pip.spr")?;
     let group = |names: [&str; 4], accent| -> Result<[Sprite; 4]> {
         let [a, b, c, d] = names.map(load);

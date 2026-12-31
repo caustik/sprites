@@ -5,6 +5,7 @@
             { "description": "Pip & friends artwork · CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/" }
         ],
         "badge": "fox",
+        "personality": "curious",
         "actions": ["walk", "death"],
         "flags": ["isCollector", "doFadeOut"],
         "spawn": [{ "uri": "wish.spi", "spawnX": "5", "spawnY": "-8" }]

@@ -4,6 +4,7 @@
             { "description": "Pip & friends by Aaron (caustik), APU Software, LLC", "url": "https://apu.software/" },
             { "description": "Moss artwork · CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/" }
         ],
+        "personality": "sleepy",
         "actions": ["walk", "death"],
         "flags": ["disableJump", "doFadeOut"]
     },

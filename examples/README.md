@@ -55,6 +55,16 @@ Characters choose a pose from their direction, speed, and contact with the groun
 
 Put `"walkMultiplier": "0.5"` in the default state for a slow walker, or try `"2"` for a lively one. A pose can override that pace. The multiplier changes walking speed under keyboard control and while roaming. It leaves the artwork, animation delays and flight speed alone.
 
+You can add a `personality` string to `SPRITE_META_DATA`, alongside `actions`. Try `"personality": "curious"` on a walker.
+
+| Personality | What to watch for |
+| --- | --- |
+| `curious` | A walker takes a short run after a nearby flyer. |
+| `sleepy` | Longer rests between walks or flights give idle animations time to play. Walkers linger beside a neighbour. |
+| `bouncy` | Walkers rest less and jump more often. A resting jumper may spring up when another sprite lands on top. |
+
+Leave the field out for ordinary roaming. Unknown values work the same way. Walkers can still turn to face each other or watch a visitor arrive. A jumper can pause at the end of a window before leaping. Encounters use normal downward gravity, respect `disableJump` and need no additional artwork.
+
 Use `--state` to preview an animation in place until you drag the character. Click a preview to cycle standing and walking poses. Choose `default` or add `-left` or `-right` to `stand`, `walk`, `run`, `fly`, `jump`, or `destroy`.
 
 ## Collision shapes

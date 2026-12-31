@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::roam::Personality;
 use crate::sheet::{self, Transform};
 use crate::terrain::Rect;
 use crate::{Behavior, Clip, Credit, Frame, Pack, Shape, Source, Spawn, Sprite, State};
@@ -208,6 +209,12 @@ impl Behavior {
         let contains = |key: &str, name: &str| meta[key].as_array().is_some_and(|list| list.iter().any(|item| item == name));
         let flag = |name: &str| contains("flags", name);
         Self {
+            personality: match meta["personality"].as_str() {
+                Some("curious") => Personality::Curious,
+                Some("sleepy") => Personality::Sleepy,
+                Some("bouncy") => Personality::Bouncy,
+                _ => Personality::Ordinary,
+            },
             fixed: flag("disablePhysics"),
             ignore_windows: flag("disableWindowCollide"),
             ignore_sprites: flag("disableSpriteCollide"),

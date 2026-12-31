@@ -131,7 +131,9 @@ impl Network {
             for Node { scene, incoming, .. } in &mut self.peers {
                 for (visitor, shift) in incoming.drain(..) {
                     scene.members.push(visitor);
-                    scene.enter(scene.members.len() - 1, shift);
+                    let i = scene.members.len() - 1;
+                    scene.enter(i, shift);
+                    scene.welcome(i);
                     scene.dirty = true;
                 }
                 scene.finish(self.tick);

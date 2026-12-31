@@ -1,5 +1,6 @@
 //! One timeline for all moving characters, independent of presentation and wall time.
 
+mod encounters;
 mod flight;
 mod network;
 pub use flight::Flight;
@@ -153,8 +154,9 @@ impl Scene {
         }
         for member in &mut self.members {
             let body = &mut member.body;
-            if body.gravity(&self.desktop) == Gravity::Mouse
-                && let Some(roam) = &mut body.roam
+            let pulled = body.gravity(&self.desktop) == Gravity::Mouse;
+            if let Some(roam) = &mut body.roam
+                && (pulled || roam.hop.is_some())
             {
                 roam.pause(self.now);
             }
@@ -476,6 +478,7 @@ impl Scene {
 
     fn step(&mut self, mut depart: impl FnMut(&Member, Point) -> bool) {
         self.dirty = false;
+        self.update_encounters();
         let wrapping = self.screen_edges() != ScreenEdges::Bounce;
         for member in &mut self.members {
             member.continuous = true;
@@ -504,9 +507,16 @@ impl Scene {
                 }
             }
         }
-        for member in &mut self.members {
+        for i in 0..self.members.len() {
+            let member = &mut self.members[i];
             let body = &mut member.body;
-            if member.was_on.is_some() && body.support.is_none() && body.next_step.is_none() && body.tangible() {
+            if body.support == member.was_on {
+                continue;
+            }
+            // A new stack can sleep as soon as the contact settles.
+            if let Some(support) = body.support {
+                self.passenger(i, support);
+            } else if body.next_step.is_none() && body.tangible() {
                 body.update_pose(&self.desktop, body.supported(&self.desktop), self.tick);
             }
         }
