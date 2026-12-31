@@ -273,6 +273,14 @@ impl Character {
         self.grab = Some(Grab { start, offset, moved: false, history: VecDeque::from([(now, self.position)]) });
     }
 
+    /// Begin a grab at the displayed pixels, which can trail a fast-moving body by one step.
+    pub fn press_displayed(&mut self, pointer: (i32, i32), position: (i32, i32), now: Duration) {
+        if self.position() != position {
+            self.position = Point::from(position);
+        }
+        self.press(pointer, now);
+    }
+
     /// Follow the pointer, keeping a small movement threshold for clicks.
     pub fn drag(&mut self, pointer: (i32, i32), desktop: &Desktop, now: Duration) {
         let Some(grab) = &mut self.grab else { return };

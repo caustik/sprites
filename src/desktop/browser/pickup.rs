@@ -14,10 +14,11 @@ pub(super) struct Pickup {
     offset: POINT,
     threshold: SIZE,
     ghost: Option<SpriteView>,
+    shadows: bool,
 }
 
 impl Pickup {
-    fn new(index: usize, pick: Pick, source: RECT, start: POINT, image: &RgbaImage, dpi: i32) -> Option<Self> {
+    fn new(index: usize, pick: Pick, source: RECT, start: POINT, image: &RgbaImage, dpi: i32, shadows: bool) -> Option<Self> {
         let stage = paint::stage(source.right - source.left, source.bottom - source.top, dpi);
         let local = POINT { x: start.x - source.left, y: start.y - source.top };
         if unsafe { PtInRect(&stage, local) } == 0 {
@@ -32,7 +33,7 @@ impl Pickup {
         let threshold = unsafe {
             SIZE { cx: GetSystemMetricsForDpi(SM_CXDRAG, dpi as u32).max(1), cy: GetSystemMetricsForDpi(SM_CYDRAG, dpi as u32).max(1) }
         };
-        Some(Self { index, pick, source, start, offset, threshold, ghost: None })
+        Some(Self { index, pick, source, start, offset, threshold, ghost: None, shadows })
     }
 
     fn moved(&self, point: POINT) -> bool {
@@ -49,14 +50,14 @@ impl Pickup {
             Some(ghost) => ghost,
             None => self.ghost.insert(SpriteView::new(position, &image, WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)?),
         };
-        ghost.preview(position, image)
+        ghost.preview(position, image, self.shadows)
     }
 
     pub(super) fn animate(&mut self, index: usize, image: &Arc<RgbaImage>) -> Result<()> {
         if self.index == index
             && let Some(ghost) = &mut self.ghost
         {
-            ghost.preview(ghost.position, Arc::clone(image))?;
+            ghost.preview(ghost.position, Arc::clone(image), self.shadows)?;
         }
         Ok(())
     }
@@ -92,7 +93,7 @@ impl Browser {
             let v = self.view.borrow();
             let Some(index) = v.range().nth(slot).filter(|_| v.settings.room) else { return Ok(false) };
             let Some(image) = v.tiles.get(&index).and_then(|t| t.image.as_ref()) else { return Ok(false) };
-            Pickup::new(index, v.catalog.cards[index].pick, source, point, image, v.layout.dpi)
+            Pickup::new(index, v.catalog.cards[index].pick, source, point, image, v.layout.dpi, v.settings.shadows)
         };
         let Some(pickup) = pickup else { return Ok(false) };
         unsafe {
@@ -164,7 +165,7 @@ mod tests {
         let library = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let card = RECT { left: 200, top: 100, right: 380, bottom: 280 };
         let press = POINT { x: 290, y: 160 };
-        let pickup = Pickup::new(0, PICK, card, press, &RgbaImage::new(38, 33), 96).unwrap();
+        let pickup = Pickup::new(0, PICK, card, press, &RgbaImage::new(38, 33), 96, true).unwrap();
         let click = POINT { x: press.x + pickup.threshold.cx - 1, ..press };
         assert_eq!(pickup.release(click, library), Some(Command::Invite(PICK)));
         assert_eq!(pickup.release(POINT { x: click.x + 1, ..click }, library), None);
@@ -183,10 +184,10 @@ mod tests {
                 let origin = paint::origin(paint::stage(size, size, dpi), &image);
                 let (x, y) = (width as i32 / 2 + 5, height as i32 / 2 - 4);
                 let press = POINT { x: card.left + origin.x + x, y: card.top + origin.y + y };
-                let pickup = Pickup::new(0, PICK, card, press, &image, dpi).unwrap();
+                let pickup = Pickup::new(0, PICK, card, press, &image, dpi, true).unwrap();
                 assert_eq!(pickup.release(target, library), Some(Command::Place(PICK, (target.x - x, target.y - y))));
                 let caption = POINT { y: card.bottom - 10, ..press };
-                assert!(Pickup::new(0, PICK, card, caption, &image, dpi).is_none());
+                assert!(Pickup::new(0, PICK, card, caption, &image, dpi, true).is_none());
             }
         }
     }

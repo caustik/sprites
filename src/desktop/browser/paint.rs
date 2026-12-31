@@ -140,7 +140,7 @@ impl Canvas {
     fn focus(&self, item: &DRAWITEMSTRUCT, w: i32, h: i32, color: u32) {
         if item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS {
             let mark = match item.CtlID as usize {
-                AUTO_MOVE | ON_TOP | NETWORK => [1, h / 2 - 5, 3, 10],
+                AUTO_MOVE | ON_TOP | SHADOWS | NETWORK => [1, h / 2 - 5, 3, 10],
                 _ => [w / 2 - 8, h - 5, 16, 2],
             };
             self.round(mark, 1, color);
@@ -354,7 +354,7 @@ fn settings_background(c: &Canvas, v: &View, limit: usize) {
         c.round([x, y, width, height], 12, 0xdeddee);
         c.round([x + 1, y + 1, width - 2, height - 2], 11, WHITE);
     }
-    for id in [ON_TOP, LIMIT, GRAVITY, EDGES, EXPLORER] {
+    for id in [ON_TOP, SHADOWS, LIMIT, GRAVITY, EDGES, EXPLORER] {
         let [_, y, _, _] = l.settings_row(id);
         c.fill([x + pad, y, width - 2 * pad, 1], 0xecebf4);
     }
@@ -365,7 +365,8 @@ fn settings_background(c: &Canvas, v: &View, limit: usize) {
             c.text([x + width - pad - 52, y, 52, h], &limit.to_string(), f.bold, PURPLE, DT_RIGHT);
         } else {
             let [left, top, _, height] = l.settings_bounds(id);
-            c.round([left - 2, top - 2, x + width - pad - left + 4, height + 4], 8, 0xf1eff9);
+            let inset = if h < 36 { 1 } else { 2 };
+            c.round([left - 2, top - inset, x + width - pad - left + 4, height + 2 * inset], 8, 0xf1eff9);
         }
     }
     let [_, y, _, h] = l.settings_row(EXPLORER);
@@ -404,7 +405,7 @@ fn setting(c: &Canvas, v: &View, id: usize, hot: bool, w: i32, h: i32) {
     let middle = h / 2;
     c.fill([0, 0, w + 1, h + 1], WHITE);
     match id {
-        AUTO_MOVE | ON_TOP | NETWORK => {
+        AUTO_MOVE | ON_TOP | SHADOWS | NETWORK => {
             let (text, on) = v.settings.switch(id);
             let right = w - 7;
             let y = if id == NETWORK { middle - 23 } else { middle - 11 };

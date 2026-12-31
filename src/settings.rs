@@ -130,6 +130,14 @@ mod file {
             self.save("alwaysOnTop", enabled)
         }
 
+        pub(crate) fn shadows(&self) -> bool {
+            self.saved.get("shadows").and_then(Value::as_bool).unwrap_or(true)
+        }
+
+        pub(crate) fn set_shadows(&mut self, enabled: bool) -> Result<()> {
+            self.save("shadows", enabled)
+        }
+
         pub(crate) fn set_sprite_limit(&mut self, limit: usize) -> Result<()> {
             self.save("spriteLimit", limit)
         }
@@ -204,7 +212,8 @@ mod tests {
         let path = home.path().join("settings.json");
         let mut first = scene();
         let mut prefs = Preferences::load(Some(path.clone()), &mut first, &[Setting::Gravity(Gravity::Mouse)]);
-        assert!(prefs.always_on_top() && first.auto_move());
+        assert!(prefs.always_on_top() && prefs.shadows() && first.auto_move());
+        prefs.set_shadows(false).unwrap();
         prefs.set_auto_move(false).unwrap();
         prefs.set_always_on_top(false).unwrap();
         prefs.set_sprite_limit(3).unwrap();
@@ -216,7 +225,7 @@ mod tests {
         prefs.set_auto_move(true).unwrap();
         let mut last = scene();
         let prefs = Preferences::load(Some(path), &mut last, &[]);
-        assert!(last.auto_move() && !prefs.always_on_top());
+        assert!(last.auto_move() && !prefs.always_on_top() && !prefs.shadows());
         assert_eq!(last.sprite_limit(), 3);
     }
 

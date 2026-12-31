@@ -26,6 +26,51 @@ fn flick(scene: &mut Scene, id: Id, delta: (i32, i32)) {
 }
 
 #[test]
+fn display_refresh_interpolates_whole_pixels_without_changing_physics_or_pose_timing() {
+    let sprite = Sprite::load("examples/pip.spr").unwrap();
+    for hz in [60, 120, 144, 240] {
+        let mut scene = coast(desktop());
+        let id = scene.add(&sprite, (30, 60), None, None);
+        flick(&mut scene, id, (40, 0));
+        for i in 0..=hz / 8 {
+            let now = ms(48) + Duration::from_secs_f64(f64::from(i) / f64::from(hz));
+            scene.advance(now);
+            assert!(scene.in_motion());
+            let (_, at, shown) = scene.display_frames(true).next().unwrap();
+            let (_, exact, sample) = scene.frames().next().unwrap();
+            assert_eq!(at, (30 + (now.as_secs_f64() * 1000.0).round() as i32 - 8, 60));
+            assert_eq!(exact, (30 + now.as_millis() as i32 / 8 * 8, 60));
+            assert_eq!(scene.get(id).unwrap().position(), exact);
+            assert!(std::sync::Arc::ptr_eq(&shown.image, &sample.image));
+            assert_eq!(shown.remaining, sample.remaining);
+        }
+    }
+}
+
+#[test]
+fn a_grab_uses_the_displayed_pixel_without_disturbing_another_throw() {
+    let sprite = Sprite::load("examples/pip.spr").unwrap();
+    let mut scene = coast(desktop());
+    let a = scene.add(&sprite, (30, 60), None, None);
+    let b = scene.add(&sprite, (30, 130), None, None);
+    flick(&mut scene, a, (40, 0));
+    flick(&mut scene, b, (40, 0));
+    scene.advance(ms(52));
+    let (_, shown, _) = scene.display_frames(true).next().unwrap();
+    assert_eq!(shown, (74, 60));
+    let (body, layout) = scene.input(a).unwrap();
+    body.press_displayed((79, 65), shown, ms(52));
+    assert_eq!(body.position(), shown);
+    body.drag((115, 65), layout, ms(54));
+    scene.advance(ms(54));
+    let positions: Vec<_> = scene.display_frames(true).map(|(_, pos, _)| pos).collect();
+    assert_eq!(positions, [(110, 60), (76, 130)]);
+    scene.remove(a);
+    scene.perform(b, Action::Physics);
+    assert!(!scene.in_motion());
+}
+
+#[test]
 fn zero_gravity_allows_sleep_throws_and_a_return_to_free_fall() {
     let sprite = Sprite::load("examples/pip.spr").unwrap();
     let mut scene = Scene::new(desktop());
@@ -141,8 +186,11 @@ fn a_wrap_keeps_both_velocity_components_and_waits_for_the_entire_canvas() {
     assert_eq!(scene.get(id).unwrap().position(), (296, 80));
     scene.advance(ms(144));
     assert_eq!(scene.get(id).unwrap().position(), (-34, 80));
+    scene.advance(ms(148));
+    assert_eq!(scene.display_frames(true).next().unwrap().1, (-38, 80));
     scene.set_screen_edges(ScreenEdges::Bounce);
     assert_eq!(scene.get(id).unwrap().position(), (0, 80));
+    assert_eq!(scene.display_frames(true).next().unwrap().1, (0, 80));
 }
 
 #[test]

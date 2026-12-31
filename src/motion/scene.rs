@@ -32,6 +32,7 @@ pub(super) struct Member {
     pub(super) id: Id,
     pub(super) body: Character,
     pub(super) before: Point,
+    continuous: bool,
     pub(super) was_on: Option<Id>,
     pub(super) shape: Arc<Shape>,
     next_shape: Option<Duration>,
@@ -40,6 +41,21 @@ pub(super) struct Member {
 }
 
 impl Member {
+    // Only interpolate a continuous sweep. At a wrap, enter() has already
+    // translated both endpoints to the incoming side of the desktop.
+    fn display_position(&self, fraction: f64) -> (i32, i32) {
+        let body = &self.body;
+        if !self.continuous || body.held() || !body.physics() || body.next_step.is_none() {
+            return body.position();
+        }
+        let axis = |from: f64, to: f64, velocity: f64| {
+            // A landing or stop should touch the surface immediately.
+            let at = if velocity == 0.0 { to } else { from + fraction * (to - from) };
+            at.round() as i32
+        };
+        (axis(self.before.x, body.position.x, body.velocity.x), axis(self.before.y, body.position.y, body.velocity.y))
+    }
+
     fn matches(&self, sprite: &Sprite) -> bool {
         let pack = &self.body.player.sprite;
         Arc::ptr_eq(pack, &sprite.0) || (pack.source.is_some() && pack.source == sprite.0.source)
@@ -172,6 +188,7 @@ impl Scene {
         }
         self.desktop.environment.edges = edges;
         for member in &mut self.members {
+            member.continuous = false;
             member.body.reposition(&self.desktop, &[], true, self.now);
         }
         self.dirty = true;
@@ -208,7 +225,17 @@ impl Scene {
         }
         let id = self.next_id();
         let (shape, next_shape) = body.player.shape(time);
-        self.members.push(Member { id, before: body.position, was_on: None, shape, next_shape, swept_x: 0.0..0.0, body, seed });
+        self.members.push(Member {
+            id,
+            before: body.position,
+            continuous: false,
+            was_on: None,
+            shape,
+            next_shape,
+            swept_x: 0.0..0.0,
+            body,
+            seed,
+        });
         self.dirty = true;
         id
     }
@@ -235,6 +262,7 @@ impl Scene {
             return None;
         }
         self.dirty = true;
+        self.members[i].continuous = false;
         Some((&mut self.members[i].body, &self.desktop))
     }
 
@@ -292,6 +320,7 @@ impl Scene {
         }
         let index = self.index(id).unwrap();
         let member = &mut self.members[index];
+        member.continuous = false;
         let body = &mut member.body;
         self.dirty = true;
         match action {
@@ -371,6 +400,7 @@ impl Scene {
         let edges = desktop.moving_edges(&self.desktop);
         let mut stacked = false;
         for m in &mut self.members {
+            m.continuous = false;
             m.before = m.body.position;
             m.was_on = m.body.support;
             stacked |= m.was_on.is_some();
@@ -448,6 +478,7 @@ impl Scene {
         self.dirty = false;
         let wrapping = self.screen_edges() != ScreenEdges::Bounce;
         for member in &mut self.members {
+            member.continuous = true;
             member.before = member.body.position;
             member.was_on = member.body.support;
             member.body.advance(&self.desktop, self.tick);
@@ -526,15 +557,28 @@ impl Scene {
         }
     }
 
+    /// Whether movement or a grab needs continuous presentation.
+    pub fn in_motion(&self) -> bool {
+        self.members.iter().any(|m| m.body.held() || (m.body.physics() && m.body.next_step.is_some()))
+    }
+
     /// Visible instances with physical positions and their next wake deadlines.
     pub fn frames(&self) -> impl Iterator<Item = (Id, (i32, i32), Sample)> + '_ {
-        self.members.iter().filter_map(|m| {
+        self.display_frames(false)
+    }
+
+    /// Optionally interpolate the last completed step for a display refresh.
+    /// Pose timing, collisions and transfers always use the simulation clock.
+    pub fn display_frames(&self, interpolate: bool) -> impl Iterator<Item = (Id, (i32, i32), Sample)> + '_ {
+        let fraction = self.now.saturating_sub(self.tick).div_duration_f64(STEP);
+        self.members.iter().filter_map(move |m| {
             let mut sample = m.body.frame(&self.desktop, self.now, self.tick + STEP)?;
             if self.dirty || self.shape_due(m, self.now) {
                 let wake = self.tick + STEP - self.now;
                 sample.remaining = Some(sample.remaining.map_or(wake, |r| r.min(wake)));
             }
-            Some((m.id, m.body.position(), sample))
+            let at = if interpolate { m.display_position(fraction) } else { m.body.position() };
+            Some((m.id, at, sample))
         })
     }
 }

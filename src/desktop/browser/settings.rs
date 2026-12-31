@@ -18,6 +18,7 @@ pub(in crate::desktop) struct Settings {
     relay: Option<&'static str>,
     auto_move: bool,
     always_on_top: bool,
+    pub(super) shadows: bool,
     pub(super) limit: usize,
     gravity: Gravity,
     edges: ScreenEdges,
@@ -34,10 +35,10 @@ pub(super) const CHOICES: [(&str, Setting); 6] = [
 
 impl Settings {
     pub(in crate::desktop) fn read(world: &World, relay: Option<&Endpoint>) -> Self {
-        Self::from_client(&world.client, world.always_on_top, relay)
+        Self::from_client(&world.client, world.always_on_top, world.shadows, relay)
     }
 
-    fn from_client(client: &Client, always_on_top: bool, relay: Option<&Endpoint>) -> Self {
+    fn from_client(client: &Client, always_on_top: bool, shadows: bool, relay: Option<&Endpoint>) -> Self {
         let scene = &client.scene;
         Self {
             room: scene.can_add(1),
@@ -45,6 +46,7 @@ impl Settings {
             relay: relay.map(|endpoint| if endpoint.hosted() { "Hosted relay" } else { "Local relay" }),
             auto_move: scene.auto_move(),
             always_on_top,
+            shadows,
             limit: scene.sprite_limit(),
             gravity: scene.gravity(),
             edges: scene.screen_edges(),
@@ -55,6 +57,7 @@ impl Settings {
         match id {
             AUTO_MOVE => ("Auto move", self.auto_move),
             ON_TOP => ("Always on top", self.always_on_top),
+            SHADOWS => ("Show shadows", self.shadows),
             NETWORK => (self.relay.unwrap_or("Join the public network"), self.connection != Connection::Offline),
             _ => unreachable!(),
         }
@@ -82,7 +85,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         let scene = sprites::Scene::new(sprites::Desktop::new([[0, 0, 640, 480]]).unwrap());
-        Self::from_client(&Client::new(scene), true, None)
+        Self::from_client(&Client::new(scene), true, true, None)
     }
 }
 
@@ -121,7 +124,7 @@ impl Browser {
             InvalidateRect(hwnd, null(), 0);
         };
         name(STATUS, tray::status(settings.connection));
-        for id in [AUTO_MOVE, ON_TOP, NETWORK] {
+        for id in [AUTO_MOVE, ON_TOP, SHADOWS, NETWORK] {
             let (label, on) = settings.switch(id);
             let state = if on { "On" } else { "Off" };
             name(id, format!("{label}, {state}"));
@@ -138,6 +141,7 @@ impl Browser {
         Some(match id {
             AUTO_MOVE => Command::AutoMove(!settings.auto_move),
             ON_TOP => Command::AlwaysOnTop(!settings.always_on_top),
+            SHADOWS => Command::Shadows(!settings.shadows),
             LIMIT => Command::SpriteLimit(self.limit()),
             GRAVITY..=LAST_EDGE => Command::Setting(CHOICES[id - GRAVITY].1),
             NETWORK => {
@@ -154,19 +158,17 @@ impl Browser {
 }
 
 impl Layout {
-    // The five desktop rows and two detail rows compress together at the minimum size.
+    // The switches and choices share one row height. The last two rows also have a hint.
     pub(super) fn settings_row(self, id: usize) -> [i32; 4] {
-        let top = if self.height < 460 { 60 } else { 72 };
-        let detail = ((self.height - 374) / 10 + 56).clamp(56, 71);
-        let row = ((self.height - top - 2 * detail - 32) / 5).clamp(34, 52);
+        let top = if self.height < 460 { 54 } else { 72 };
+        let detail = ((self.height - 374) / 10 + 50).clamp(50, 71);
+        let row = ((self.height - top - 2 * detail - 26) / 6).clamp(32, 52);
         let (y, height) = match id {
-            AUTO_MOVE => (top, row),
-            ON_TOP => (top + row, row),
-            LIMIT => (top + 2 * row, row),
-            GRAVITY => (top + 3 * row, row),
-            EDGES => (top + 4 * row, row),
-            NETWORK => (top + 5 * row + 14, detail),
-            EXPLORER => (top + 5 * row + 14 + detail, detail),
+            AUTO_MOVE..=LIMIT => (top + (id - AUTO_MOVE) as i32 * row, row),
+            GRAVITY => (top + 4 * row, row),
+            EDGES => (top + 5 * row, row),
+            NETWORK => (top + 6 * row + 14, detail),
+            EXPLORER => (top + 6 * row + 14 + detail, detail),
             _ => unreachable!(),
         };
         [Self::X, y, self.width - Self::X - 24, height]
@@ -181,10 +183,10 @@ impl Layout {
         let [x, y, width, height] = self.settings_row(group);
         let pad = if self.compact() { 12 } else { 18 };
         let right = x + width - pad;
-        let h = (height - 6).min(32);
+        let h = (height - 4).min(32);
         let top = y + (height - h) / 2;
         match group {
-            AUTO_MOVE | ON_TOP | NETWORK => [x + pad - 7, y + 2, width - 2 * pad + 14, height - 4],
+            AUTO_MOVE | ON_TOP | SHADOWS | NETWORK => [x + pad - 7, y + 2, width - 2 * pad + 14, height - 4],
             LIMIT => {
                 let left = x + pad + 108;
                 [left, top, right - left - 56, h]
@@ -222,16 +224,16 @@ mod tests {
         client.scene.add(&Pack::Pip.load().unwrap(), (10, 100), None, None);
         let browser = Browser::new(&library, Settings::default(), |_, _| Ok(())).unwrap();
         let activate = |id| browser.action(id, &library).unwrap();
-        for (auto_move, top, limit, gravity, edges) in [
-            (false, true, 1, Gravity::Off, ScreenEdges::Wrap),
-            (true, false, 7, Gravity::Mouse, ScreenEdges::WrapSides),
-            (true, true, 10, Gravity::On, ScreenEdges::Bounce),
+        for (auto_move, top, shadows, limit, gravity, edges) in [
+            (false, true, true, 1, Gravity::Off, ScreenEdges::Wrap),
+            (true, false, true, 7, Gravity::Mouse, ScreenEdges::WrapSides),
+            (true, true, false, 10, Gravity::On, ScreenEdges::Bounce),
         ] {
             client.scene.set_auto_move(auto_move);
             client.scene.set_sprite_limit(limit);
             client.scene.set_gravity(gravity);
             client.choose_edges(edges);
-            browser.update(&library, Settings::from_client(&client, top, None), Duration::ZERO).unwrap();
+            browser.update(&library, Settings::from_client(&client, top, shadows, None), Duration::ZERO).unwrap();
             assert_eq!(activate(OPEN), (limit > 1).then_some(Command::Open));
             for id in [OPEN, SURPRISE, CARD] {
                 assert_eq!(unsafe { IsWindowEnabled(browser.child(id)) } != 0, limit > 1);
@@ -239,6 +241,7 @@ mod tests {
             assert_eq!(activate(SETTINGS), None);
             assert_eq!(activate(AUTO_MOVE), Some(Command::AutoMove(!auto_move)));
             assert_eq!(activate(ON_TOP), Some(Command::AlwaysOnTop(!top)));
+            assert_eq!(activate(SHADOWS), Some(Command::Shadows(!shadows)));
             assert_eq!(browser.limit(), limit);
             assert_eq!(activate(LIMIT), Some(Command::SpriteLimit(limit)));
             assert_eq!(activate(EXPLORER), Some(Command::Explorer));
@@ -288,7 +291,7 @@ mod tests {
                 (Connection::Online(2), "2 online", Command::Offline),
                 (Connection::Offline, "Offline", Command::Relay),
             ] {
-                let settings = Settings { connection, ..Settings::from_client(&client, true, relay) };
+                let settings = Settings { connection, ..Settings::from_client(&client, true, true, relay) };
                 browser.update(&library, settings, Duration::ZERO).unwrap();
                 assert_eq!(label(&browser, STATUS), status);
                 assert!(label(&browser, NETWORK).starts_with(title));

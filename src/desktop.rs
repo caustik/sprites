@@ -22,18 +22,19 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 use surfaces::{Change, Watch, read_desktop};
 use tray::Tray;
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
-use sprites::{Action, Character, Desktop, Id, Scene, ScreenEdges};
+use sprites::{Action, Character, Desktop, Id, Sample, Scene, ScreenEdges};
 use sprites_relay::{Client, Connection, Endpoint};
-use windows_sys::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
+use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThreadId, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer,
     TIMER_MODIFY_STATE,
@@ -43,7 +44,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, GetFocus, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::core::w;
+use windows_sys::core::{s, w};
 
 const CLASS: *const u16 = w!("Sprites.Desktop");
 
@@ -75,14 +76,77 @@ struct Window {
     size: SIZE,
 }
 
+struct Placement {
+    hwnd: HWND,
+    after: HWND,
+    position: POINT,
+    flags: u32,
+}
+
+// Keep outgoing windows alive until Windows can hide them in the same pass
+// as the rest of the cast. Destroying visible windows one by one is expensive.
+#[derive(Default)]
+struct WindowBatch {
+    changes: Vec<Placement>,
+    closing: Vec<Window>,
+}
+
+impl WindowBatch {
+    fn place(&mut self, hwnd: HWND, position: POINT, after: HWND, flags: u32) {
+        let flags = flags | SWP_NOSIZE | SWP_NOACTIVATE;
+        self.changes.push(Placement { hwnd, after, position, flags });
+    }
+
+    fn move_to(&mut self, hwnd: HWND, position: POINT) {
+        self.place(hwnd, position, null_mut(), SWP_NOZORDER);
+    }
+
+    fn show(&mut self, hwnd: HWND, position: POINT, after: HWND) {
+        let order = if after.is_null() { SWP_NOZORDER } else { 0 };
+        self.place(hwnd, position, after, SWP_SHOWWINDOW | order);
+    }
+
+    fn hide(&mut self, hwnd: HWND) {
+        self.place(hwnd, POINT::default(), null_mut(), SWP_NOMOVE | SWP_NOZORDER | SWP_HIDEWINDOW);
+    }
+
+    fn close(&mut self, window: Window) {
+        self.hide(window.hwnd);
+        self.closing.push(window);
+    }
+
+    fn apply(self) -> Result<()> {
+        let changes = &self.changes;
+        if changes.len() > 1 {
+            let mut batch = unsafe { BeginDeferWindowPos(changes.len() as i32) };
+            for &Placement { hwnd, after, position, flags } in changes {
+                if batch.is_null() {
+                    break;
+                }
+                batch = unsafe { DeferWindowPos(batch, hwnd, after, position.x, position.y, 0, 0, flags) };
+            }
+            if !batch.is_null() && unsafe { EndDeferWindowPos(batch) } != 0 {
+                return Ok(());
+            }
+        }
+        // Repeat absolute positions individually if Windows could not commit the batch.
+        for &Placement { hwnd, after, position, flags } in changes {
+            if unsafe { SetWindowPos(hwnd, after, position.x, position.y, 0, 0, flags) } == 0 {
+                return Err(io::Error::last_os_error()).context("placing sprite window");
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Window {
-    fn new(position: POINT, size: SIZE, extra_style: u32) -> io::Result<Self> {
+    fn new(class: *const u16, position: POINT, size: SIZE, extra_style: u32) -> io::Result<Self> {
         let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | extra_style;
         let mut window = Self {
             hwnd: unsafe {
                 CreateWindowExW(
                     style,
-                    CLASS,
+                    class,
                     w!("Sprites"),
                     WS_POPUP,
                     position.x,
@@ -135,7 +199,7 @@ impl Window {
         Ok(window)
     }
 
-    fn present(&mut self, image: &RgbaImage, position: POINT, opacity: u8) -> Result<()> {
+    fn upload(&mut self, image: &RgbaImage, opacity: u8, shadow: bool) -> Result<()> {
         ensure!(image.dimensions() == (self.size.cx as u32, self.size.cy as u32), "wrong frame dimensions");
         // The top-down 32-bit DIB has one tightly packed BGRA word per pixel.
         // It is selected only in this DC and never accessed from another thread.
@@ -143,48 +207,15 @@ impl Window {
         let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
         for (target, pixel) in pixels.iter_mut().zip(image.pixels()) {
             let [r, g, b, a] = pixel.0;
-            *target = [b, g, r, a];
+            // The shadow follows the frame's alpha, including holes and translucent details.
+            *target = if shadow { [0, 0, 0, a / 4] } else { [b, g, r, a] };
         }
         let blend =
             BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: opacity, AlphaFormat: AC_SRC_ALPHA as u8 };
         let ok =
-            unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), &position, &self.size, self.dc, &POINT::default(), 0, &blend, ULW_ALPHA) };
+            unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), null(), &self.size, self.dc, &POINT::default(), 0, &blend, ULW_ALPHA) };
         if ok == 0 {
             return Err(io::Error::last_os_error()).context("updating layered window");
-        }
-        Ok(())
-    }
-
-    // Commit position-only changes together without changing focus or Z order.
-    fn move_all(moves: &[(HWND, POINT)]) -> Result<()> {
-        let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER;
-        if moves.len() > 1 {
-            let mut batch = unsafe { BeginDeferWindowPos(moves.len() as i32) };
-            for &(hwnd, pos) in moves {
-                if batch.is_null() {
-                    break;
-                }
-                batch = unsafe { DeferWindowPos(batch, hwnd, null_mut(), pos.x, pos.y, 0, 0, flags) };
-            }
-            if !batch.is_null() && unsafe { EndDeferWindowPos(batch) } != 0 {
-                return Ok(());
-            }
-        }
-        // A single move needs no batch. Repeat the absolute positions individually
-        // if Windows could not allocate or commit a batch.
-        for &(hwnd, pos) in moves {
-            if unsafe { SetWindowPos(hwnd, null_mut(), pos.x, pos.y, 0, 0, flags) } == 0 {
-                return Err(io::Error::last_os_error()).context("moving sprite window");
-            }
-        }
-        Ok(())
-    }
-
-    fn set_topmost(&self, enabled: bool) -> io::Result<()> {
-        let order = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        if unsafe { SetWindowPos(self.hwnd, order, 0, 0, 0, 0, flags) } == 0 {
-            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
@@ -218,16 +249,17 @@ impl Drop for Window {
 
 struct View {
     window: Window,
+    shadow: Option<Window>,
     position: (i32, i32),
     last: Option<(Arc<RgbaImage>, u8)>,
 }
 
 impl Window {
-    fn pointer(&self, character: &mut Character, message: &MSG, desktop: &Desktop, now: Duration) {
+    fn pointer(&self, position: (i32, i32), character: &mut Character, message: &MSG, desktop: &Desktop, now: Duration) {
         let point = (message.pt.x, message.pt.y);
         if message.message == WM_LBUTTONDOWN {
             unsafe { SetCapture(self.hwnd) };
-            character.press(point, now);
+            character.press_displayed(point, position, now);
         } else if message.message == WM_LBUTTONUP && character.held() {
             character.release(point, desktop, now);
             self.release_pointer();
@@ -253,42 +285,83 @@ impl Window {
 impl View {
     fn new(position: (i32, i32), image: &RgbaImage, style: u32) -> Result<Self> {
         let size = SIZE { cx: image.width() as i32, cy: image.height() as i32 };
-        let window = Window::new(POINT { x: position.0, y: position.1 }, size, style).context("creating sprite window")?;
-        Ok(Self { window, position, last: None })
+        let window = Window::new(CLASS, POINT { x: position.0, y: position.1 }, size, style).context("creating sprite window")?;
+        Ok(Self { window, shadow: None, position, last: None })
     }
 
-    fn preview(&mut self, position: (i32, i32), image: Arc<RgbaImage>) -> Result<()> {
-        let movement = self.draw(position, image, 255, &[], false)?;
-        Window::move_all(movement.as_slice())
+    fn preview(&mut self, position: (i32, i32), image: Arc<RgbaImage>, shadows: bool) -> Result<()> {
+        let mut batch = WindowBatch::default();
+        let sample = Sample { image, opacity: 255, remaining: None };
+        self.draw(position, sample, &[], false, shadows, &mut batch)?;
+        batch.apply()
     }
 
-    // Uploading new artwork also sets its position. Only unchanged frames need a move.
+    fn remove_shadow(&mut self, batch: &mut WindowBatch) {
+        if let Some(shadow) = self.shadow.take() {
+            batch.close(shadow);
+        }
+    }
+
+    fn close(mut self, batch: &mut WindowBatch) {
+        self.remove_shadow(batch);
+        batch.close(self.window);
+    }
+
+    // Upload only changed artwork. Commit both positions together, even on a pose change.
     fn draw(
         &mut self,
         (x, y): (i32, i32),
-        image: Arc<RgbaImage>,
-        opacity: u8,
+        sample: Sample,
         fullscreen: &[RECT],
         redraw: bool,
-    ) -> Result<Option<(HWND, POINT)>> {
-        if fullscreen.iter().any(|r| x < r.right && x + self.window.size.cx > r.left && y < r.bottom && y + self.window.size.cy > r.top) {
+        shadows: bool,
+        batch: &mut WindowBatch,
+    ) -> Result<()> {
+        let size = self.window.size;
+        let covered = |x, y| fullscreen.iter().any(|r| x < r.right && x + size.cx > r.left && y < r.bottom && y + size.cy > r.top);
+        if covered(x, y) {
+            self.remove_shadow(batch);
             if self.last.take().is_some() {
                 self.window.release_pointer();
-                unsafe { ShowWindow(self.window.hwnd, SW_HIDE) };
+                batch.hide(self.window.hwnd);
             }
-            return Ok(None);
+            return Ok(());
         }
-        let moved = self.position != (x, y);
+        let Sample { image, opacity, .. } = sample;
+        let moved = redraw || self.position != (x, y);
         self.position = (x, y);
-        if !redraw && self.last.as_ref().is_some_and(|(previous, alpha)| Arc::ptr_eq(previous, &image) && *alpha == opacity) {
-            return Ok(moved.then_some((self.window.hwnd, POINT { x, y })));
+        let changed = redraw || self.last.as_ref().is_none_or(|(previous, alpha)| !Arc::ptr_eq(previous, &image) || *alpha != opacity);
+        if changed {
+            self.window.upload(&image, opacity, false)?;
         }
-        self.window.present(&image, POINT { x, y }, opacity)?;
         if self.last.is_none() {
-            unsafe { ShowWindow(self.window.hwnd, SW_SHOWNOACTIVATE) };
+            batch.show(self.window.hwnd, POINT { x, y }, null_mut());
+        } else if moved {
+            batch.move_to(self.window.hwnd, POINT { x, y });
+        }
+
+        // A separate transparent layer lets clicks on shadow pixels reach other applications.
+        let offset = POINT { x: x + 3, y: y + 2 };
+        if !shadows || covered(offset.x, offset.y) {
+            self.remove_shadow(batch);
+        } else if let Some(shadow) = &mut self.shadow {
+            if changed {
+                shadow.upload(&image, opacity, true)?;
+            }
+            if moved {
+                batch.move_to(shadow.hwnd, offset);
+            }
+        } else {
+            // Match the sprite's band even when it is the last topmost window.
+            let top = unsafe { GetWindowLongW(self.window.hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST;
+            let style = top | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            let mut shadow = Window::new(w!("STATIC"), offset, size, style)?;
+            shadow.upload(&image, opacity, true)?;
+            batch.show(shadow.hwnd, offset, self.window.hwnd);
+            self.shadow = Some(shadow);
         }
         self.last = Some((image, opacity));
-        Ok(None)
+        Ok(())
     }
 }
 
@@ -376,20 +449,44 @@ struct World {
     client: Client,
     views: HashMap<Id, View>,
     always_on_top: bool,
+    shadows: bool,
     fullscreen: Vec<RECT>,
     watch: Watch,
+    clock: DisplayClock,
     start: Instant,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let mut batch = WindowBatch::default();
+        for (_, view) in self.views.drain() {
+            view.close(&mut batch);
+        }
+        let _ = batch.apply();
+    }
 }
 
 impl World {
     fn set_always_on_top(&mut self, enabled: bool) -> Result<()> {
-        for view in self.views.values() {
-            if let Err(error) = view.window.set_topmost(enabled) {
-                for original in self.views.values() {
-                    let _ = original.window.set_topmost(self.always_on_top);
+        let apply = |top| {
+            let after = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            // Changing bands can reorder windows. Pair each shadow with its
+            // sprite once both are in the same band.
+            let mut layers = WindowBatch::default();
+            let mut pairs = WindowBatch::default();
+            for view in self.views.values() {
+                layers.place(view.window.hwnd, POINT::default(), after, SWP_NOMOVE);
+                if let Some(shadow) = &view.shadow {
+                    layers.place(shadow.hwnd, POINT::default(), after, SWP_NOMOVE);
+                    pairs.place(shadow.hwnd, POINT::default(), view.window.hwnd, SWP_NOMOVE);
                 }
-                return Err(error).context("Could not change Always on top");
             }
+            layers.apply()?;
+            pairs.apply()
+        };
+        if let Err(error) = apply(enabled) {
+            let _ = apply(self.always_on_top);
+            return Err(error).context("Could not change Always on top");
         }
         self.always_on_top = enabled;
         Ok(())
@@ -420,7 +517,7 @@ impl World {
                 client.scene.destroy(*id);
                 view.window.release_pointer();
             } else if let Some((body, desktop)) = client.scene.input(*id) {
-                view.window.pointer(body, message, desktop, now);
+                view.window.pointer(view.position, body, message, desktop, now);
             }
         }
         None
@@ -431,6 +528,9 @@ impl World {
     fn advance(&mut self, library: HWND, change: Change, now: Duration) -> bool {
         let Self { client, views, fullscreen, watch, .. } = self;
         let mut redraw = false;
+        if change >= Change::Displays && self.clock.stopped() {
+            self.clock = DisplayClock::start();
+        }
         if let Some((desktop, covered, changed)) = watch.refresh(change, now, || read_desktop(library)) {
             redraw = changed;
             *fullscreen = covered;
@@ -459,22 +559,31 @@ impl World {
     fn present(&mut self, elapsed: Duration, redraw: bool) -> Result<Option<Duration>> {
         let Self { client, views, fullscreen, .. } = self;
         let scene = &client.scene;
-        let mut wake = client.connection_pending().then_some(elapsed);
+        // A compositor wake replaces continuous motion deadlines. Never defer
+        // queued network work, and keep a timeout if a nested loop eats the wake.
+        let refresh = scene.in_motion() && self.clock.request();
+        let mut wake = if client.connection_pending() {
+            Some(elapsed)
+        } else {
+            refresh.then_some(elapsed + Duration::from_millis(DisplayClock::TIMEOUT_MS.into()))
+        };
         let style = if self.always_on_top { WS_EX_TOPMOST } else { 0 };
-        views.retain(|id, _| scene.get(*id).is_some());
-        let mut moves = Vec::new();
-        for (id, position, sample) in scene.frames() {
+        let mut batch = WindowBatch::default();
+        for (_, view) in views.extract_if(|id, _| scene.get(*id).is_none()) {
+            view.close(&mut batch);
+        }
+        for (id, position, sample) in scene.display_frames(refresh) {
             let view = match views.entry(id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(View::new(position, &sample.image, style)?),
             };
-            moves.extend(view.draw(position, sample.image, sample.opacity, fullscreen, redraw)?);
-            if let Some(remaining) = sample.remaining {
+            if !refresh && let Some(remaining) = sample.remaining {
                 let deadline = elapsed + remaining;
                 wake = Some(wake.map_or(deadline, |time| time.min(deadline)));
             }
+            view.draw(position, sample, fullscreen, redraw, self.shadows, &mut batch)?;
         }
-        Window::move_all(&moves)?;
+        batch.apply()?;
         Ok(wake)
     }
 
@@ -492,6 +601,7 @@ enum Command {
     Relay,
     AutoMove(bool),
     AlwaysOnTop(bool),
+    Shadows(bool),
     SpriteLimit(usize),
     Settings,
     Open,
@@ -597,6 +707,10 @@ impl Session {
             Command::AlwaysOnTop(enabled) => {
                 world.set_always_on_top(enabled)?;
                 self.preferences.set_always_on_top(enabled).context("Always on top applied but could not be saved")?;
+            }
+            Command::Shadows(enabled) => {
+                world.shadows = enabled;
+                self.preferences.set_shadows(enabled).context("Shadows applied but could not be saved")?;
             }
             Command::SpriteLimit(limit) => {
                 if scene.sprite_limit() != limit {
@@ -724,6 +838,62 @@ fn register_sprite_windows() -> Result<HINSTANCE> {
     }
 }
 
+// Windows 11 can wake us at the compositor cadence. Keep the blocking wait
+// off the message thread so a grab or a relay arrival never waits for a frame.
+#[derive(Default)]
+struct DisplayClock {
+    requests: Option<mpsc::SyncSender<()>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl DisplayClock {
+    const TIMEOUT_MS: u32 = 50;
+
+    fn start() -> Self {
+        let ui = unsafe { GetCurrentThreadId() };
+        let (requests, frames) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new().name("sprite refresh".into()).spawn(move || {
+            // Resolve dynamically so older systems keep the normal one-shot timer.
+            let library = unsafe { LoadLibraryExW(w!("dcomp.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if !library.is_null() {
+                if let Some(address) = unsafe { GetProcAddress(library, s!("DCompositionWaitForCompositorClock")) } {
+                    type Wait = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
+                    let wait = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Wait>(address) };
+                    while frames.recv().is_ok() {
+                        if unsafe { wait(0, null(), Self::TIMEOUT_MS) } != 0 {
+                            break;
+                        }
+                        unsafe { PostThreadMessageW(ui, WM_NULL, 0, 0) };
+                    }
+                }
+                unsafe { FreeLibrary(library) };
+            }
+            // Release any initial request immediately if the API is unavailable.
+            drop(frames);
+            unsafe { PostThreadMessageW(ui, WM_NULL, 0, 0) };
+        });
+        Self { requests: Some(requests), worker: worker.ok() }
+    }
+
+    fn stopped(&self) -> bool {
+        self.worker.as_ref().is_none_or(thread::JoinHandle::is_finished)
+    }
+
+    fn request(&self) -> bool {
+        // Coalesce input and timer wakes that arrive within one display frame.
+        self.requests.as_ref().is_some_and(|sender| !matches!(sender.try_send(()), Err(mpsc::TrySendError::Disconnected(()))))
+    }
+}
+
+impl Drop for DisplayClock {
+    fn drop(&mut self) {
+        self.requests.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 // Short motion deadlines can fall between two ordinary Windows timer ticks.
 // A private one-shot leaves idle waits and the system timer resolution alone.
 struct FrameTimer(Option<OwnedHandle>);
@@ -773,6 +943,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
     let preferences = Preferences::load(Preferences::local_path(), &mut scene, overrides);
     first.check_room(&scene)?;
     let always_on_top = preferences.always_on_top();
+    let shadows = preferences.shadows();
     let mut library = Library::default();
     for path in preferences.folders().filter(|path| sprites_windows::drive(path).is_some()) {
         if let Err(error) = library.add(path.to_owned()) {
@@ -789,7 +960,16 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
     if relay.is_some() || online {
         Session::join(&mut client, relay.as_ref())?;
     }
-    let world = Rc::new(RefCell::new(World { client, views: HashMap::new(), always_on_top, fullscreen, watch, start: Instant::now() }));
+    let world = Rc::new(RefCell::new(World {
+        client,
+        views: HashMap::new(),
+        always_on_top,
+        shadows,
+        fullscreen,
+        watch,
+        clock: DisplayClock::start(),
+        start: Instant::now(),
+    }));
     let mut session = Session { tray, relay, browser: None, info: None, inbox, preferences, library, keyboard: Keyboard::default() };
     let timer = FrameTimer::new();
 
@@ -940,8 +1120,10 @@ mod tests {
             client: Client::new(Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap())),
             views: HashMap::new(),
             always_on_top: true,
+            shadows: true,
             fullscreen: vec![RECT { left: -100, top: -100, right: 740, bottom: 580 }],
             watch: Watch::new(),
+            clock: DisplayClock::default(),
             start: Instant::now(),
         };
         let focus = unsafe { GetFocus() };
@@ -949,6 +1131,38 @@ mod tests {
         assert_eq!(unsafe { GetFocus() }, focus);
         drop(world);
         unsafe { UnregisterClassW(CLASS, module) };
+    }
+
+    #[test]
+    fn shadows_follow_visible_pixels_at_the_packs_own_size_and_can_be_removed_at_rest() {
+        with_hidden_world(|_| {
+            for factor in [1, 2] {
+                let mut data: serde_json::Value = serde_json::from_str(include_str!("../examples/wisp.spr")).unwrap();
+                data["SPRITE_STATE_DEFAULT"]["sizeMultiplier"] = factor.to_string().into();
+                let sprite =
+                    sprites::Sprite::from_bytes(data.to_string().as_bytes(), |_| Ok(include_bytes!("../examples/lights.png").to_vec()))
+                        .unwrap();
+                let sample = || sprite.play(sprites::State::Default).sample(Duration::ZERO).unwrap();
+                let image = sample().image;
+                assert_eq!(image.dimensions(), (28 * factor, 23 * factor));
+                let pos = (30, 50);
+                let mut view = View::new(pos, &image, WS_EX_TOPMOST).unwrap();
+                // Inspect the backing pixels without committing either window to the desktop.
+                view.draw(pos, sample(), &[], false, true, &mut WindowBatch::default()).unwrap();
+                let shadow = view.shadow.as_ref().unwrap();
+                let style = unsafe { GetWindowLongW(shadow.hwnd, GWL_EXSTYLE) } as u32;
+                assert_eq!(style & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE), WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                for (i, pixel) in image.pixels().enumerate() {
+                    let [r, g, b, a] = pixel.0;
+                    assert_eq!(unsafe { *view.window.bits.add(i) }, [b, g, r, a]);
+                    assert_eq!(unsafe { *shadow.bits.add(i) }, [0, 0, 0, a / 4]);
+                }
+                view.draw(pos, sample(), &[], false, false, &mut WindowBatch::default()).unwrap();
+                assert!(view.shadow.is_none());
+                view.draw(pos, sample(), &[], false, true, &mut WindowBatch::default()).unwrap();
+                assert!(view.shadow.is_some());
+            }
+        });
     }
 
     #[test]
@@ -989,19 +1203,18 @@ mod tests {
                 world.client.scene.add(&pack, (40 + index as i32 * 70, 30), None, None);
                 world.present(Duration::ZERO, false).unwrap();
                 assert_eq!(world.views.len(), index + 1);
-                let moves: Vec<_> = world
-                    .views
-                    .values()
-                    .map(|view| {
-                        let (x, y) = view.position;
-                        (view.window.hwnd, POINT { x: x + 10, y: y + index as i32 })
-                    })
-                    .collect();
-                Window::move_all(&moves).unwrap();
-                for (hwnd, position) in moves {
+                let mut batch = WindowBatch::default();
+                for view in world.views.values() {
+                    let (x, y) = view.position;
+                    batch.move_to(view.window.hwnd, POINT { x: x + 10, y: y + index as i32 });
+                }
+                batch.apply().unwrap();
+                for view in world.views.values() {
+                    let hwnd = view.window.hwnd;
+                    let (x, y) = view.position;
                     let mut rect = RECT::default();
                     assert_ne!(unsafe { GetWindowRect(hwnd, &mut rect) }, 0);
-                    assert_eq!((rect.left, rect.top), (position.x, position.y));
+                    assert_eq!((rect.left, rect.top), (x + 10, y + index as i32));
                     assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
                     assert_eq!(unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0, top);
                 }

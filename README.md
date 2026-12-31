@@ -70,12 +70,13 @@ Changes take effect immediately. Use **Tab** to move between controls and **Spac
 
 - **Auto move** lets sprites wander on their own. Turn it off to let them settle. They still animate, fall, collide and respond to the keyboard. Try sliding a window out from under Pip. Turning it back on respects each character's **Roam** setting, including anyone who arrived while it was off.
 - **Always on top** keeps sprites above ordinary windows. Turn it off to let other windows cover them. You can bring everyone back with the same switch.
+- **Show shadows** adds a small shadow behind each sprite. You can still click right through it.
 - **Sprite limit** sets how many characters can join you. Drag the slider from 1 to 1,024 or use the arrow keys to adjust it one at a time. Lowering the limit keeps everyone already here. You can add more once there's room. Short farewell effects can still play.
 - **Gravity** and **Screen edges** apply to everyone, including new arrivals.
 - **Join the public network** lets you [connect desktops](#connected-desktops) or go offline. The sidebar shows the connection status.
 - **Configure…** next to **File Explorer** opens [settings for Open with, thumbnails and file icons](#file-explorer-settings).
 
-Sprites remembers **Auto move** and **Always on top**, both on by default. It also remembers your **Sprite limit**, which defaults to 1,024.
+Sprites remembers **Auto move**, **Always on top** and **Show shadows**. All three start on. It also remembers your **Sprite limit**, which defaults to 1,024.
 
 ### Connected desktops
 
