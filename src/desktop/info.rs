@@ -94,7 +94,7 @@ impl Card {
             }
         }
         if credits.is_empty() {
-            credits.push_str("No credits listed in this pack.");
+            credits.push_str("No credits listed for this sprite.");
         }
         let portrait = sprite.preview().sample(Duration::ZERO).image;
         Self { name, collection, file, credits: credits.replace('\0', "�"), links, portrait, appearance: RefCell::default() }

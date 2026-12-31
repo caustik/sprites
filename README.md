@@ -16,9 +16,9 @@ Run the installer to add Sprites to your Start menu. Setup installs it for your 
 
 On your first install, **Join the public Sprites network** starts checked. Anyone online can [throw Pip and friends onto your desktop](#connected-desktops). Your own sprite files stay on this PC. Clear the box before clicking **Install** to stay offline. **Start Sprites when I sign in** is a separate option and starts unchecked.
 
-For an update, exit Sprites using the tray fox, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite packs. Signing out and back in can release the DLL if it stays loaded.
+For an update, exit Sprites using the tray fox, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite files. Signing out and back in can release the DLL if it stays loaded.
 
-To remove Sprites, use **Settings → Apps → Installed apps**. Removal clears this copy's startup entry, shortcut and Explorer integrations. Your settings and local packs stay on disk.
+To remove Sprites, use **Settings → Apps → Installed apps**. Removal clears this copy's startup entry, shortcut and Explorer integrations. Your settings and local sprites stay on disk.
 
 ### Running from source
 
@@ -33,7 +33,7 @@ Pip arrives on his own. Click the fox by the clock and choose **Browse collectio
 
 For a [four-character demo](#meet-the-cast), start with `.\target\release\sprites.exe --demo`.
 
-The [example packs](examples/README.md) are built into `sprites.exe`. For File Explorer settings, keep `sprites-shell.exe` and `sprites_thumbnails.dll` beside it. Building and launching Sprites leaves your file associations alone.
+The [example sprites](examples/README.md) are built into `sprites.exe`. For File Explorer settings, keep `sprites-shell.exe` and `sprites_thumbnails.dll` beside it. Building and launching Sprites leaves your file associations alone.
 
 If you copy the default x64 build to another PC, make sure it has the Visual C++ runtime (`VCRUNTIME140.dll`).
 
@@ -54,22 +54,23 @@ Grab Pip with the left mouse button. Flick and release to throw, or pause before
 
 Lower a window quickly and Pip falls, then lands on it again. Raise it and the top edge lifts him. Covered ledges disappear, and maximized windows cover other ledges without adding new ones.
 
-Pip can cross shared monitor edges. If you disconnect a display, even pinned or paused characters come back onto the remaining screens. Transparent pixels let clicks through.
+Pip can cross shared monitor edges. If you disconnect a display, even pinned characters come back onto the remaining screens. Transparent pixels let clicks through.
 
-Characters land on each other's visible outlines. Try dropping a fox partly over another fox's shoulder or walking out from under a stack. A throw can transfer momentum to another character. A character with `isCollector` picks up a character marked `isItem`. The `disableSpriteCollide` flag makes a pack pass through the others.
+Characters land on each other's visible outlines. Try dropping a fox partly over another fox's shoulder or walking out from under a stack. A throw can transfer momentum to another character. A character with `isCollector` picks up a character marked `isItem`. The `disableSpriteCollide` flag lets a sprite pass through the others.
 
 ## The tray fox
 
 Click or right-click the fox in the Windows notification area. If you don't see it by the clock, check the hidden icons.
 
-- **Pause all** freezes the scene. The tray fox closes his eyes. You can still drag characters into place, change their settings or add more. **Resume all** picks up where you left off.
 - **Auto move** lets sprites wander on their own. Turn it off to let them settle. They still animate, fall, collide and respond to the keyboard. Try sliding a window out from under Pip. Turning it back on respects each character's **Roam** setting, including anyone who arrived while it was off.
 - **Always on top** keeps sprites above ordinary windows. Turn it off to let other windows cover them. You can bring everyone back with the same switch.
 - **Sprite limit** sets how many characters can join you. Lowering the limit keeps everyone already here. You can add more once there's room. Short farewell effects can still play.
 - **Gravity** and **Screen edges** apply to everyone, including new arrivals.
-- **Add Pip** drops in another fox. **Open packs…** lets you select one or more local `.spr` or `.spi` files.
+- **Open sprites…** lets you select one or more local `.spr` or `.spi` files.
+- **Browse collections…** opens the [sprite library](#sprite-library). Choose **Pip & friends** to invite another Pip.
+- **Surprise me** picks a sprite from your collections.
 - **Network** lets you [connect desktops](#connected-desktops) or go offline. Sprites remembers your choice.
-- **File Explorer…** opens [settings for opening packs, thumbnails and file icons](#file-explorer-settings).
+- **File Explorer…** opens [settings for opening sprites, thumbnails and file icons](#file-explorer-settings).
 - **Exit Sprites** closes the whole cast and removes the tray icon.
 
 Sprites remembers **Auto move** and **Always on top**, both on by default. It also remembers your **Sprite limit**, which starts at the maximum of 128.
@@ -108,15 +109,13 @@ Scroll with the mouse wheel, the vertical scrollbar or **Page Up** and **Page Do
 
 Right-click a card to see it in **Single view**. Large characters may extend beyond a grid card. Single view makes room for them at their original pixel size, up to the available desktop space. Scroll to browse one character at a time. **Escape** returns to the grid, clears a search or closes the library.
 
-Use **Add folder** for each local collection you want to keep. Sprites remembers the folders and checks their subfolders for playable `.spr` packs in the background. Select the skipped count to see any problems. Choose a folder and **Refresh** after adding or repairing packs. **Forget folder** removes the collection from the library. Your files and everyone already on the desktop stay put.
+Use **Add folder** for each local collection you want to keep. Sprites remembers the folders and checks their subfolders for playable `.spr` files in the background. Select the skipped count to see any problems. Choose a folder and **Refresh** after adding or repairing files. **Forget folder** removes the collection from the library. Your files and everyone already on the desktop stay put.
 
-### Unexpected visitors
+### Surprise me
 
-**Surprise me** invites one guest. Each ready collection gets a turn in a shuffled order, so Pip and friends still drop by even if you add hundreds of characters. Within a collection, everyone gets a turn before the next round. Use **Surprise me** in the library to pick from a particular collection or at random from the current search results.
+From the tray, **Surprise me** picks one sprite. Each ready collection gets a turn in a shuffled order, so Pip and friends still drop by even if you add hundreds of characters. Within each collection, everyone gets a turn before the next round.
 
-Automatic visits are off by default. Open **Automatic visits** in the tray and choose an interval of 5 minutes, 15 minutes, 1 hour or 4 hours. Sprites remembers your choice. The first guest comes after one full interval. **Pause all** freezes the countdown. Visits are skipped while a full-screen app is in front or the sprite limit is reached. Missed visits never pile up after sleep.
-
-For a quick preview, start a fresh session with `.\target\release\sprites.exe --visit-seconds 2 --duration-ms 15000`. Use `--visit-seconds 0` for a quiet session. Neither option changes your saved interval.
+In the library, choose a collection or search for a name to narrow the choices before clicking **Surprise me**.
 
 ## Right-click controls
 
@@ -127,17 +126,17 @@ For a quick preview, start a fresh session with `.\target\release\sprites.exe --
 - **Remove this type** closes every copy from the same definition immediately. The count includes the one you clicked. It works across separate launches and duplicates. A different file with the same name stays put, as does the built-in Pip when you remove copies of a local `Pip.spr`.
 - **Close all sprites** ends the session. Removing sprites leaves your files and collections alone.
 
-Right-clicking any character also gives you the pause, gravity and edge controls. The scene pauses while a menu or file picker is open. Sprites hide over a foreground full-screen window and return when it leaves that screen.
+Right-click any character to change gravity or screen edges for everyone. The scene pauses while a menu or file picker is open. Sprites hide over a foreground full-screen window and return when it leaves that screen.
 
 ### Where a sprite came from
 
 A character invited from the library remembers the collection you chose, even if you later forget that folder. For a file opened directly, **Sprite info** shows the most specific matching library folder or **Local file**. Spawned characters have their own definition files and credits.
 
-When the pack lists websites, **Open credit link…** lets you choose an address to open in your default browser. Sprites doesn't visit sites when it loads a pack or displays the credits.
+When a sprite lists websites, **Open credit link…** lets you choose an address to open in your default browser. Sprites doesn't visit sites when it loads a sprite or displays the credits.
 
 ## Gravity and screen edges
 
-The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Choosing a setting in either menu saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Pause and individual character controls last only for the current session.
+The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Choosing a setting in either menu saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Individual character controls last only for the current session.
 
 Launch options temporarily override the saved choices. For example, try `--gravity mouse` and change just **Screen edges** in the tray. The next session uses your previous gravity and your new edges.
 
@@ -152,7 +151,7 @@ Launch options temporarily override the saved choices. For example, try `--gravi
 
 Try `.\target\release\sprites.exe --demo --gravity off --edges wrap` and toss a fox diagonally. A sprite keeps its speed, direction and keyboard focus as it crosses. Wrapping follows connected displays where the sprite fits.
 
-Mouse gravity pauses roaming on affected characters. Packs with `disableSpriteCollide` ignore the pull. Pinned characters, previews and grabbed sprites stay under your control.
+Mouse gravity pauses roaming on affected characters. Sprites with `disableSpriteCollide` ignore the pull. Pinned characters, previews and grabbed sprites stay under your control.
 
 ## Meet the cast
 
@@ -162,9 +161,9 @@ Open **Browse collections…** to meet [16 more friends](examples/friends/README
 
 ![Pip rides on Moss while Soot naps, Bumble hovers and Rivet marches past.](docs/Neighbours.gif)
 
-## Try a pack
+## Try a local sprite
 
-The [pack guide](examples/README.md) shows which files travel together and how to make your own character. To try the examples on disk, run any of these commands from the repository root.
+The [sprite file guide](examples/README.md) shows which files travel together and how to make your own character. To try the examples on disk, run any of these commands from the repository root.
 
 ```powershell
 .\target\release\sprites.exe examples\pip.spr examples\pip.spr
@@ -174,9 +173,9 @@ The [pack guide](examples/README.md) shows which files travel together and how t
 
 Run Sprites again while Pip is on the desktop to add another fox. You can also pass one or more local `.spr` or `.spi` paths. Each character gets its own window and joins the existing scene, so characters from separate launches can land on each other and collect items.
 
-The first launch sets gravity, screen edges, the visit interval and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals. `--demo` adds the four demo characters.
+The first launch sets gravity, screen edges and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals. `--demo` adds the four demo characters.
 
-Relative paths use the launching process's working directory. If a pack fails to load or the group would exceed your sprite limit, the launch fails and adds nobody. The demo needs four free places. Closing the last character or effect ends the session.
+Relative paths use the launching process's working directory. If a sprite fails to load or the group would exceed your sprite limit, the launch fails and adds nobody. The demo needs four free places. Closing the last character or effect ends the session.
 
 ## File Explorer settings
 
@@ -186,11 +185,11 @@ Setup keeps the [three build outputs](#running-from-source) together. Click the 
 - **Show thumbnails** displays a pose from the file in larger views.
 - **Show per-file icons** displays a pose or portrait in Details and Small icons.
 
-You can turn each option on or off independently. Browse any local folder in Explorer, even if you haven't added it to the Sprite library. Keep each pack's images in the locations named by the file. For example, `pip.spr` looks for `pip.png` beside it.
+You can turn each option on or off independently. Browse any local folder in Explorer, even if you haven't added it to the Sprite library. Keep each sprite's images in the locations named by the file. For example, `pip.spr` looks for `pip.png` beside it.
 
 Before moving the application files, turn off the integrations you enabled. The command-line controls below are also available.
 
-### Open packs from Explorer
+### Open sprites from Explorer
 
 To enable **Open with** from PowerShell, run these commands beside `sprites.exe` and `sprites-shell.exe`. This feature works without the thumbnail DLL.
 
@@ -199,7 +198,7 @@ To enable **Open with** from PowerShell, run these commands beside `sprites.exe`
 .\sprites-shell.exe status
 ```
 
-Right-click a local `.spr` or `.spi` file and choose **Open with** → **Sprites**. Try `examples\pip.spr` for a fox or `examples\wish.spi` for a heart that disappears on its own. Select several files to invite them to the same desktop. Windows can send a separate launch for each file, so a broken pack may leave the others running.
+Right-click a local `.spr` or `.spi` file and choose **Open with** → **Sprites**. Try `examples\pip.spr` for a fox or `examples\wish.spi` for a heart that disappears on its own. Select several files to invite them to the same desktop. Windows can send a separate launch for each file, so a broken file may leave the others running.
 
 Registration leaves the default app alone. For double-clicks, use **Open with** → **Choose another app**, select **Sprites** and choose **Always**. Windows remembers the choice separately for each file type.
 
@@ -324,12 +323,12 @@ On Windows, `cargo build --release -p sprites-thumbnails` builds `sprites_thumbn
 
 The provider picks a still from a local `.spr` or `.spi` and trims transparent margins. Large and Extra large thumbnails use the largest whole-number zoom that fits the complete pose. A small thumbnail may show a different pose so the whole character fits. Windows can resize cached images when you change views. The desktop and Sprite library keep their usual pixel sizes.
 
-Explorer integration is experimental and opt-in. Run these commands from the folder containing the helper and DLL as the user who will browse the packs.
+Explorer integration is experimental and opt-in. Run these commands from the folder containing the helper and DLL as the user who will browse the sprites.
 
 - `.\sprites-shell.exe install` registers thumbnails for the current user. Use `.\sprites-shell.exe install --icons` to also show per-file icons in Small icons and Details. Both commands refuse to replace a conflicting handler and leave the default application for opening files alone. Check with `.\sprites-shell.exe status`.
-- `.\sprites-shell.exe uninstall` removes this copy's thumbnail and icon handlers. [Open With](#open-packs-from-explorer) has its own uninstall command. Uninstall before moving either file.
+- `.\sprites-shell.exe uninstall` removes this copy's thumbnail and icon handlers. [Open With](#open-sprites-from-explorer) has its own uninstall command. Uninstall before moving either file.
 
-Explorer supplies the full path to each file. A hidden copy of `sprites-shell.exe` reads that pack and returns its pixels. Sprites never scans the surrounding folder. Windows may continue showing a cached image if you edit only the artwork. Save the `.spr` or `.spi` again so Explorer sees that the file changed.
+Explorer supplies the full path to each file. A hidden copy of `sprites-shell.exe` reads that sprite and returns its pixels. Sprites never scans the surrounding folder. Windows may continue showing a cached image if you edit only the artwork. Save the `.spr` or `.spi` again so Explorer sees that the file changed.
 
 #### Small icons and Details
 

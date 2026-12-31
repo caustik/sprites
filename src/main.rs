@@ -10,8 +10,6 @@ mod settings;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod test_support;
-#[cfg(any(windows, test))]
-mod visits;
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::env;
@@ -26,28 +24,26 @@ use sprites::{Original, Scene, Sprite, State};
 const DEMO_SEED: u64 = 7;
 
 const HELP: &str = "\
-sprites [--demo] [--no-roam] [--state POSE] [--duration-ms N]
-        [--visit-seconds N] [--relay ADDRESS]
+sprites [--demo] [--no-roam] [--state POSE] [--duration-ms N] [--relay ADDRESS]
         [--gravity on|off|mouse] [--edges bounce|wrap-sides|wrap] [FILE.spr | FILE.spi]...
 
 With no paths, show Pip. --demo adds a star to collect, a second fox and a flying wisp.
 Launching again adds to the running scene. Only the first launch sets the time limit,
-gravity, screen edges and visits. --state and --no-roam apply to the new arrivals.
+gravity and screen edges. --state and --no-roam apply to the new arrivals.
 Click a sprite to control it with the arrows or WASD. Hold Up to lift, press Space to jump,
 or press Down to drop through a ledge. Click away to let it roam again.
 Drag and release to throw. Right-click for controls. Double-click to say goodbye.
-Click the tray fox to pause everyone, add Pip, open packs or exit.
+Choose Open sprites in the tray to open .spr or .spi files.
 Turn off Auto move in the tray to keep physics and keyboard control without roaming.
 The tray also controls Always on top and the sprite limit.
 Browse collections to search, invite sprites or add a local folder.
 Drop files onto the library to invite them, or drop folders to add collections.
 Click a preview to invite a sprite or drag it onto the desktop.
-Surprise me invites one guest. Turn on regular visits under Automatic visits.
+Surprise me invites one random sprite.
 Setup and the tray save the public network choice. Without a choice, Sprites starts offline.
 --relay ADDRESS connects to a specific relay on startup for this session only.
 Use 127.0.0.1:7171 locally or wss://host/v2 for a hosted relay.
---visit-seconds N sets the interval for this session only (0 turns visits off).
-Gravity, edge and visit choices in the menus are saved. Flags override them for this session.
+Gravity and screen edge choices in the menus are saved. Flags override them for this session.
 --no-roam turns off Roam for this group. --state previews a pose until the first drag.
 Gravity pulls down by default. Choose off to coast or mouse to orbit the pointer.
 Edges bounce by default. Choose wrap-sides to keep the floor, or wrap for all edges.
@@ -118,7 +114,7 @@ enum Pack {
 
 impl Open {
     fn load(self) -> Result<Cast> {
-        ensure!(!self.demo || self.paths.is_empty(), "use --demo without pack paths");
+        ensure!(!self.demo || self.paths.is_empty(), "use --demo without sprite files");
         let pose = self.pose.as_deref().map(str::parse).transpose()?;
         let packs = if self.demo {
             vec![Pack::Pip, Pack::Glint, Pack::Pip, Pack::Wisp]
@@ -159,7 +155,7 @@ impl Pack {
 
 impl Cast {
     fn load(packs: &[Pack]) -> Result<Self> {
-        ensure!(packs.len() <= Scene::MAX_CHARACTERS, "too many packs in one launch");
+        ensure!(packs.len() <= Scene::MAX_CHARACTERS, "too many sprites in one launch");
         let mut loaded = HashMap::new();
         let mut sprites = Vec::with_capacity(packs.len());
         for pack in packs {
@@ -201,7 +197,6 @@ fn main() -> Result<()> {
 
     let mut open = Open::default();
     let mut duration = None;
-    let mut visit_seconds = None;
     let mut relay = None;
     let mut overrides = Vec::new();
     while let Some(arg) = args.next() {
@@ -233,10 +228,6 @@ fn main() -> Result<()> {
                 let value = args.next().context("--duration-ms needs a number")?;
                 duration = Some(Duration::from_millis(value.to_string_lossy().parse().context("invalid duration")?));
             }
-            Some("--visit-seconds") => {
-                let value = args.next().context("--visit-seconds needs a number")?;
-                visit_seconds = Some(value.to_string_lossy().parse::<u32>().context("invalid visit interval")?);
-            }
             Some("--") => {
                 open.paths.extend(args.map(PathBuf::from));
                 break;
@@ -247,10 +238,10 @@ fn main() -> Result<()> {
     }
 
     #[cfg(windows)]
-    return desktop::run(open, duration, &overrides, visit_seconds, relay.as_deref().map(str::parse).transpose()?);
+    return desktop::run(open, duration, &overrides, relay.as_deref().map(str::parse).transpose()?);
     #[cfg(not(windows))]
     {
-        let _ = (open.load()?, duration, overrides, visit_seconds, relay);
+        let _ = (open.load()?, duration, overrides, relay);
         bail!("the desktop preview currently requires Windows")
     }
 }

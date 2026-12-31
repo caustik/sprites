@@ -21,7 +21,6 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId, Re
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
-use crate::visits::Visits;
 use crate::{Cast, Open, Pack};
 
 // Native tests must never discover or receive requests from a live desktop session.
@@ -70,7 +69,7 @@ impl Open {
             let path = PathBuf::from(OsString::from_wide(field));
             Self::check_path(&path)?;
             paths.push(path);
-            ensure!(paths.len() <= Scene::MAX_CHARACTERS, "too many packs in one launch");
+            ensure!(paths.len() <= Scene::MAX_CHARACTERS, "too many sprites in one launch");
         }
         Ok(Self { paths, pose, demo: flags & 1 != 0, no_roam: flags & 2 != 0 })
     }
@@ -92,7 +91,7 @@ impl Open {
             ACCEPTED => Ok(()),
             FULL => bail!("The new sprites would exceed the sprite limit. Check Sprite limit in the tray menu."),
             BUSY => bail!("the running Sprites session is busy or closing"),
-            _ => bail!("Sprites could not open the requested packs or pose"),
+            _ => bail!("Sprites could not open the requested sprites or pose"),
         }
     }
 }
@@ -124,14 +123,13 @@ impl Drop for Startup {
 pub(super) enum Request {
     Menu(Vec<Pack>),
     Place(Pack, (i32, i32)),
-    Visit(Pack),
 }
 
 impl Request {
     fn packs(&self) -> &[Pack] {
         match self {
             Self::Menu(packs) => packs,
-            Self::Place(pack, _) | Self::Visit(pack) => std::slice::from_ref(pack),
+            Self::Place(pack, _) => std::slice::from_ref(pack),
         }
     }
 
@@ -140,7 +138,6 @@ impl Request {
         match self {
             Self::Menu(_) => Pending::Menu(result),
             Self::Place(_, origin) => Pending::Menu(result.map(|cast| Cast { origin: Some(origin), ..cast })),
-            Self::Visit(_) => Pending::Visit(result),
         }
     }
 }
@@ -148,14 +145,13 @@ impl Request {
 enum Pending {
     Launch(Cast, SyncSender<LRESULT>),
     Menu(Result<Cast>),
-    Visit(Result<Cast>),
 }
 
 impl Cast {
     pub(super) fn check_room(&self, scene: &Scene) -> Result<()> {
         ensure!(
             scene.can_add(self.sprites.len()),
-            "This group would exceed the sprite limit ({}). Choose fewer packs or check Sprite limit in the tray menu.",
+            "This group would exceed the sprite limit ({}). Choose fewer sprites or check Sprite limit in the tray menu.",
             scene.sprite_limit()
         );
         Ok(())
@@ -163,26 +159,20 @@ impl Cast {
 }
 
 impl Pending {
-    fn accept(self, scene: &Scene, visits: &mut Visits, now: Duration) -> Result<Option<Cast>> {
-        let (cast, reply) = match self {
-            Self::Launch(cast, reply) => (cast, Some(reply)),
-            Self::Menu(result) => (result?, None),
-            Self::Visit(result) => {
-                // A moved or broken pack must never interrupt the desktop with a dialog.
-                if !visits.finish(now) || !scene.can_add(1) || scene.frames().next().is_none() {
-                    return Ok(None);
-                }
-                return Ok(result.inspect_err(|e| eprintln!("Could not load visitor: {e:#}")).ok());
+    fn accept(self, scene: &Scene) -> Result<Option<Cast>> {
+        match self {
+            Self::Launch(cast, reply) => {
+                // If the sender timed out while a menu was open, discard the request.
+                let fits = scene.can_add(cast.sprites.len());
+                let delivered = reply.send(if fits { ACCEPTED } else { FULL }).is_ok();
+                Ok((delivered && fits).then_some(cast))
             }
-        };
-        if let Some(reply) = reply {
-            // If the sender timed out while a menu was open, discard the request.
-            let fits = scene.can_add(cast.sprites.len());
-            let delivered = reply.send(if fits { ACCEPTED } else { FULL }).is_ok();
-            return Ok((delivered && fits).then_some(cast));
+            Self::Menu(result) => {
+                let cast = result?;
+                cast.check_room(scene)?;
+                Ok(Some(cast))
+            }
         }
-        cast.check_room(scene)?;
-        Ok(Some(cast))
     }
 }
 
@@ -291,8 +281,8 @@ impl Inbox {
         let loader = Loader { ui: unsafe { GetCurrentThreadId() }, requests: send };
         let (ready, started) = mpsc::sync_channel(0);
         let (menu, picks) = mpsc::sync_channel(1);
-        thread::Builder::new().name("pack loader".into()).spawn(move || loader.listen(picks, ready))?;
-        let thread = started.recv()?.context("creating the pack receiver")?;
+        thread::Builder::new().name("sprite loader".into()).spawn(move || loader.listen(picks, ready))?;
+        let thread = started.recv()?.context("creating the sprite receiver")?;
         Ok(Some((Self { requests, menu, thread }, first)))
     }
 
@@ -302,14 +292,14 @@ impl Inbox {
                 Open::check_path(path)?;
             }
         }
-        ensure!(self.menu.try_send(request).is_ok(), "The pack loader is busy");
-        ensure!(unsafe { PostThreadMessageW(self.thread, WAKE, 0, 0) } != 0, "Could not wake the pack loader");
+        ensure!(self.menu.try_send(request).is_ok(), "The sprite loader is busy");
+        ensure!(unsafe { PostThreadMessageW(self.thread, WAKE, 0, 0) } != 0, "Could not wake the sprite loader");
         Ok(())
     }
 
-    pub(super) fn receive(&self, scene: &Scene, visits: &mut Visits, now: Duration) -> Result<Option<Cast>> {
+    pub(super) fn receive(&self, scene: &Scene) -> Result<Option<Cast>> {
         match self.requests.try_recv() {
-            Ok(pending) => pending.accept(scene, visits, now),
+            Ok(pending) => pending.accept(scene),
             Err(_) => Ok(None),
         }
     }
@@ -383,12 +373,11 @@ mod tests {
     #[test]
     fn a_drop_preserves_its_position_without_moving_the_next_invitation() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let mut visits = Visits::default();
         let mut arrivals = super::super::Arrivals::default();
         let area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 640, bottom: 480 };
         let position = (417, 256);
         for request in [Request::Place(Pack::Pip, position), Request::Menu(vec![Pack::Pip])] {
-            let cast = request.load().accept(&scene, &mut visits, Duration::ZERO).unwrap().unwrap();
+            let cast = request.load().accept(&scene).unwrap().unwrap();
             arrivals.add(&mut scene, cast, area);
         }
         let positions = scene.frames().map(|(_, position, _)| position).collect::<Vec<_>>();
@@ -400,7 +389,6 @@ mod tests {
     #[test]
     fn first_launch_forwarded_groups_and_pending_invitations_share_the_selected_limit() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let mut visits = Visits::default();
         let cast = Open { demo: true, ..Default::default() }.load().unwrap();
         scene.set_sprite_limit(3);
         assert!(cast.check_room(&scene).is_err());
@@ -408,57 +396,32 @@ mod tests {
         cast.check_room(&scene).unwrap();
         scene.add(&cast.sprites[0], (30, 50), None, None);
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(Pending::Launch(cast, reply).accept(&scene, &mut visits, Duration::ZERO).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
         assert_eq!(answer.try_recv().unwrap(), FULL);
-        visits.set(10, Duration::ZERO);
-        let now = Duration::from_secs(10);
-        assert!(visits.due(now, true));
-        let visit = Request::Visit(Pack::Pip).load();
         let drop = Request::Place(Pack::Pip, (12, 34)).load();
         scene.set_sprite_limit(1);
-        assert!(visit.accept(&scene, &mut visits, now).unwrap().is_none());
-        assert!(drop.accept(&scene, &mut visits, now).is_err());
+        assert!(drop.accept(&scene).is_err());
         assert_eq!(scene.frames().count(), 1);
     }
 
     #[test]
     fn full_and_abandoned_requests_never_add_a_partial_cast() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let mut visits = Visits::default();
         let cast = Open::default().load().unwrap();
         let (reply, cancelled) = mpsc::sync_channel(0);
         drop(cancelled);
-        assert!(Pending::Launch(cast, reply).accept(&scene, &mut visits, Duration::ZERO).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
 
         let cast = Open { demo: true, ..Default::default() }.load().unwrap();
         let first = scene.add(&cast.sprites[0], (30, 50), None, None);
         scene.perform(first, sprites::Action::Duplicate(Scene::MAX_CHARACTERS - 2));
         assert!(scene.can_add(1));
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(Pending::Launch(cast, reply).accept(&scene, &mut visits, Duration::ZERO).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
         assert_eq!(answer.try_recv().unwrap(), FULL);
         let group = Open { demo: true, ..Default::default() };
-        assert!(Pending::Menu(group.load()).accept(&scene, &mut visits, Duration::ZERO).is_err());
+        assert!(Pending::Menu(group.load()).accept(&scene).is_err());
         assert_eq!(scene.frames().count(), Scene::MAX_CHARACTERS - 1);
-    }
-
-    #[test]
-    fn a_visitor_cannot_interrupt_with_an_error_or_restart_an_empty_scene() {
-        let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let id = scene.add(&Pack::Pip.load().unwrap(), (10, 20), None, None);
-        let mut visits = Visits::default();
-        let sec = Duration::from_secs;
-        visits.set(10, sec(0));
-        assert!(visits.due(sec(10), true));
-        let missing = Pending::Visit(Err(io::Error::from(io::ErrorKind::NotFound).into()));
-        assert!(missing.accept(&scene, &mut visits, sec(10)).unwrap().is_none());
-        assert!(visits.due(sec(20), true));
-        let guest = Pending::Visit(Cast::load(&[Pack::Wisp]));
-        assert!(guest.accept(&scene, &mut visits, sec(20)).unwrap().is_some());
-        assert!(visits.due(sec(30), true));
-        scene.remove(id);
-        let late = Pending::Visit(Cast::load(&[Pack::Wisp]));
-        assert!(late.accept(&scene, &mut visits, sec(30)).unwrap().is_none());
     }
 
     #[test]
@@ -479,9 +442,8 @@ mod tests {
                     let area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 640, bottom: 480 };
                     arrivals.add(&mut scene, first, area);
                     let deadline = Instant::now() + Duration::from_secs(6);
-                    let mut visits = Visits::default();
                     while scene.frames().count() < 4 && Instant::now() < deadline {
-                        if let Some(cast) = inbox.receive(&scene, &mut visits, Duration::ZERO).unwrap() {
+                        if let Some(cast) = inbox.receive(&scene).unwrap() {
                             arrivals.add(&mut scene, cast, area);
                         }
                         thread::sleep(Duration::from_millis(2));

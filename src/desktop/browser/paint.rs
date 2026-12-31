@@ -36,7 +36,7 @@ impl Fonts {
         let create = |size, weight| unsafe {
             CreateFontW(-px(size, dpi), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.into(), 0, 0, CLEARTYPE_QUALITY.into(), 0, w!("Segoe UI"))
         };
-        Self { body: create(15, 400), small: create(13, 400), bold: create(15, 600), title: create(24, 700), badge: tray::fox(24, false) }
+        Self { body: create(15, 400), small: create(13, 400), bold: create(15, 600), title: create(24, 700), badge: tray::fox(24) }
     }
 }
 
@@ -267,7 +267,7 @@ pub(super) fn background(v: &View, dc: HDC) {
         c.text([x, 15, right - x - 247, 42], title, f.title, INK, 0);
         let width = right - x - if v.catalog.issues.is_empty() { 0 } else { 108 };
         if v.report {
-            c.text([x, 70, width, 40], "Skipped packs", f.bold, INK, 0);
+            c.text([x, 70, width, 40], "Skipped sprites", f.bold, INK, 0);
             c.round([x, Layout::Y, right - x, h - Layout::Y - 74], 10, WHITE);
         } else {
             c.round([x, 70, width, 40], 9, 0xdad8e7);
@@ -302,7 +302,7 @@ pub(super) fn background(v: &View, dc: HDC) {
             } else if v.catalog.scanning > 0 {
                 "Reading folders…"
             } else if v.report {
-                "Packs that need attention"
+                "Sprites that need attention"
             } else if v.catalog.cards.is_empty() {
                 "Try a different name"
             } else {

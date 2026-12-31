@@ -4,7 +4,6 @@ use super::{Connection, Endpoint, tray};
 use crate::Pack;
 use crate::collection::Pick;
 use crate::settings::Setting;
-use crate::visits::INTERVALS;
 use anyhow::{Result, ensure};
 use std::ffi::OsString;
 use std::io;
@@ -25,13 +24,11 @@ pub(super) enum Command {
     Apply(Id, Action),
     Info(Id),
     Setting(Setting),
-    Pause,
     Offline,
     Relay,
     AutoMove(bool),
     AlwaysOnTop(bool),
     SpriteLimit(usize),
-    AddPip,
     Open,
     Browse,
     Explorer,
@@ -39,7 +36,6 @@ pub(super) enum Command {
     AddFolder,
     ForgetFolder(usize),
     Refresh(usize),
-    Visits(u32),
     Invite(Pick),
     Place(Pick, (i32, i32)),
     Farewell(Id),
@@ -68,23 +64,13 @@ impl Menu {
         Ok(Self { handle, commands: Vec::new() })
     }
 
-    fn new(
-        scene: &Scene,
-        target: Option<Id>,
-        paused: bool,
-        visit_seconds: u32,
-        always_on_top: bool,
-        connection: Connection,
-        relay: Option<&Endpoint>,
-    ) -> io::Result<Self> {
+    fn new(scene: &Scene, target: Option<Id>, always_on_top: bool, connection: Connection, relay: Option<&Endpoint>) -> io::Result<Self> {
         let mut menu = Self::empty()?;
         if let Some(id) = target {
             menu.item("Sprite &info…", Command::Info(id), false, true)?;
             menu.separator()?;
             menu.character(scene, id)?;
-        }
-        menu.item(if paused { "Res&ume all" } else { "Pa&use all" }, Command::Pause, false, true)?;
-        if target.is_none() {
+        } else {
             menu.item("Auto mo&ve", Command::AutoMove(!scene.auto_move()), scene.auto_move(), true)?;
             menu.item("Always on &top", Command::AlwaysOnTop(!always_on_top), always_on_top, true)?;
             menu.sprite_limit(scene.sprite_limit())?;
@@ -118,15 +104,9 @@ impl Menu {
             menu.item(&format!("Remove this &type ({count})"), Command::RemoveType(id), false, count > 1)?;
             menu.item("Close &all sprites", Command::Quit, false, true)?;
         } else {
-            menu.item("Add &Pip", Command::AddPip, false, scene.can_add(1))?;
-            menu.item("&Open packs…", Command::Open, false, scene.can_add(1))?;
+            menu.item("&Open sprites…", Command::Open, false, scene.can_add(1))?;
             menu.item("Browse &collections…", Command::Browse, false, true)?;
             menu.item("Surprise &me", Command::Invite(Pick::Surprise), false, scene.can_add(1))?;
-            let visits = menu.choices("&Automatic visits", visit_seconds, Command::Visits, &INTERVALS)?;
-            if !INTERVALS.iter().any(|&(_, seconds)| seconds == visit_seconds) {
-                let unit = if visit_seconds == 1 { "second" } else { "seconds" };
-                note(visits, &format!("Every {visit_seconds} {unit} this session"))?;
-            }
             let selected = match connection {
                 Connection::Offline => Command::Offline,
                 Connection::Connecting | Connection::Online(_) => Command::Relay,
@@ -155,8 +135,7 @@ impl Menu {
             limits.insert(index, selected);
         }
         let choices: Vec<_> = limits.into_iter().map(|n| (n.to_string(), n)).collect();
-        self.choices("Sprite &limit", selected, Command::SpriteLimit, &choices)?;
-        Ok(())
+        self.choices("Sprite &limit", selected, Command::SpriteLimit, &choices)
     }
 
     fn character(&mut self, scene: &Scene, id: Id) -> io::Result<()> {
@@ -189,7 +168,7 @@ impl Menu {
         selected: T,
         command: fn(T) -> Command,
         choices: &[(impl AsRef<str>, T)],
-    ) -> io::Result<HMENU> {
+    ) -> io::Result<()> {
         let child = submenu(self.handle, label)?;
         let first = self.commands.len() as u32 + 1;
         let mut checked = 0;
@@ -202,7 +181,7 @@ impl Menu {
         if checked != 0 && unsafe { CheckMenuRadioItem(child, first, self.commands.len() as u32, checked, MF_BYCOMMAND) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(child)
+        Ok(())
     }
 
     fn separator(&self) -> io::Result<()> {
@@ -227,10 +206,6 @@ fn literal(text: &str) -> String {
     text.replace('&', "&&").replace(char::is_control, " ")
 }
 
-fn note(menu: HMENU, text: &str) -> io::Result<()> {
-    append(menu, MF_STRING | MF_GRAYED, 0, &literal(text))
-}
-
 fn append(menu: HMENU, flags: u32, id: usize, label: &str) -> io::Result<()> {
     let label: Vec<_> = label.encode_utf16().chain([0]).collect();
     if unsafe { AppendMenuW(menu, flags, id, label.as_ptr()) } == 0 {
@@ -246,15 +221,7 @@ pub(super) fn show(
     point: POINT,
     relay: Option<&Endpoint>,
 ) -> io::Result<Option<Command>> {
-    let menu = Menu::new(
-        &world.client.scene,
-        target,
-        world.playback.paused(),
-        world.playback.visits.seconds(),
-        world.always_on_top,
-        world.client.connection(),
-        relay,
-    )?;
+    let menu = Menu::new(&world.client.scene, target, world.always_on_top, world.client.connection(), relay)?;
     let mut flags = TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY;
     if target.is_none() {
         // A notification-area menu needs a foreground owner to dismiss on an outside click.
@@ -307,13 +274,13 @@ pub(super) fn choose_folder(owner: HWND) -> Result<Option<PathBuf>> {
     Ok(Some(OsString::from_wide(&path[..len]).into()))
 }
 
-pub(super) fn choose_packs(owner: HWND) -> Result<Option<Vec<Pack>>> {
+pub(super) fn choose_sprites(owner: HWND) -> Result<Option<Vec<Pack>>> {
     let mut files = vec![0u16; 65536];
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
-        lpstrFilter: w!("Sprite packs (*.spr, *.spi)\0*.spr;*.spi\0"),
-        lpstrTitle: w!("Open sprite packs"),
+        lpstrFilter: w!("Sprites (*.spr, *.spi)\0*.spr;*.spi\0"),
+        lpstrTitle: w!("Open sprites"),
         lpstrFile: files.as_mut_ptr(),
         nMaxFile: files.len() as u32,
         Flags: OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
@@ -353,6 +320,12 @@ mod tests {
             self.commands.iter().position(|c| *c == command).unwrap() as u32 + 1
         }
 
+        fn label(&self, command: Command) -> String {
+            let mut text = [0; 64];
+            let len = unsafe { GetMenuStringW(self.handle, self.command_id(command), text.as_mut_ptr(), text.len() as i32, MF_BYCOMMAND) };
+            String::from_utf16_lossy(&text[..len as usize]).replace('&', "")
+        }
+
         fn flags(&self, command: Command) -> u32 {
             let state = unsafe { GetMenuState(self.handle, self.command_id(command), MF_BYCOMMAND) };
             assert_ne!(state, u32::MAX);
@@ -366,11 +339,8 @@ mod tests {
         let local = "127.0.0.1:7171".parse().unwrap();
         let hosted = "wss://relay.example/v2".parse().unwrap();
         for (relay, label) in [(None, "Online"), (Some(&local), "Local relay"), (Some(&hosted), "Hosted relay")] {
-            let tray = Menu::new(&scene, None, false, 0, true, Connection::Offline, relay).unwrap();
-            let mut text = [0; 64];
-            let len =
-                unsafe { GetMenuStringW(tray.handle, tray.command_id(Command::Relay), text.as_mut_ptr(), text.len() as i32, MF_BYCOMMAND) };
-            assert_eq!(String::from_utf16_lossy(&text[..len as usize]).replace('&', ""), label);
+            let tray = Menu::new(&scene, None, true, Connection::Offline, relay).unwrap();
+            assert_eq!(tray.label(Command::Relay), label);
         }
     }
 
@@ -381,8 +351,8 @@ mod tests {
         for (connection, selected) in
             [(Connection::Offline, Command::Offline), (Connection::Connecting, Command::Relay), (Connection::Online(2), Command::Relay)]
         {
-            let tray = Menu::new(&scene, None, false, 0, true, connection, None).unwrap();
-            let menu = Menu::new(&scene, Some(id), false, 0, true, connection, None).unwrap();
+            let tray = Menu::new(&scene, None, true, connection, None).unwrap();
+            let menu = Menu::new(&scene, Some(id), true, connection, None).unwrap();
             for choice in [Command::Offline, Command::Relay] {
                 assert_eq!(tray.flags(choice) & MF_CHECKED != 0, choice == selected);
                 assert_eq!(tray.flags(choice) & MF_GRAYED, 0);
@@ -392,26 +362,20 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_starts_with_pause_or_resume_and_respects_the_scene_limit() {
-        let pack = Sprite::load("examples/pip.spr").unwrap();
+    fn the_tray_keeps_the_library_available_at_the_sprite_limit() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let id = scene.add(&pack, (20, 100), None, None);
-        for (paused, label) in [(false, "Pause all"), (true, "Resume all")] {
-            let menu = Menu::new(&scene, None, paused, 0, true, Connection::Offline, None).unwrap();
-            assert_eq!(menu.commands.first(), Some(&Command::Pause));
-            assert!(menu.commands.contains(&Command::Browse));
-            assert!(menu.commands.contains(&Command::Explorer));
-            let mut text = [0; 64];
-            let n = unsafe { GetMenuStringW(menu.handle, 0, text.as_mut_ptr(), text.len() as i32, MF_BYPOSITION) };
-            assert_eq!(String::from_utf16(&text[..n as usize]).unwrap().replace('&', ""), label);
+        scene.add(&Pack::Pip.load().unwrap(), (20, 100), None, None);
+        for limit in [2, 1] {
+            scene.set_sprite_limit(limit);
+            let menu = Menu::new(&scene, None, true, Connection::Offline, None).unwrap();
+            assert_eq!(menu.label(Command::Open), "Open sprites…");
+            assert_eq!(menu.flags(Command::Browse) & MF_GRAYED, 0);
+            assert_eq!(menu.flags(Command::Explorer) & MF_GRAYED, 0);
             assert_eq!(menu.commands.last(), Some(&Command::Quit));
-            for &command in &menu.commands {
-                assert!(!matches!(command, Command::Apply(..) | Command::Remove(_) | Command::Farewell(_)));
-                if matches!(command, Command::AddPip | Command::Open | Command::Browse | Command::Invite(_)) {
-                    assert_eq!(menu.flags(command) & MF_GRAYED == 0, command == Command::Browse || scene.can_add(1));
-                }
+            for command in [Command::Open, Command::Invite(Pick::Surprise)] {
+                assert_eq!(menu.flags(command) & MF_GRAYED == 0, scene.can_add(1));
             }
-            scene.perform(id, Action::Duplicate(Scene::MAX_CHARACTERS - 1));
+            assert!(!menu.commands.iter().any(|c| matches!(c, Command::Apply(..) | Command::Remove(_) | Command::Farewell(_))));
         }
     }
 
@@ -420,11 +384,11 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let first = scene.add(&Pack::Pip.load().unwrap(), (10, 50), None, None);
         let local = scene.add(&Sprite::load("examples/pip.spr").unwrap(), (80, 50), None, None);
-        let menu = Menu::new(&scene, Some(first), false, 0, true, Connection::Offline, None).unwrap();
+        let menu = Menu::new(&scene, Some(first), true, Connection::Offline, None).unwrap();
         assert_eq!(menu.flags(Command::Info(first)) & MF_GRAYED, 0);
         assert_ne!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
         scene.add(&Pack::Pip.load().unwrap(), (150, 50), None, None);
-        let menu = Menu::new(&scene, Some(first), false, 0, true, Connection::Offline, None).unwrap();
+        let menu = Menu::new(&scene, Some(first), true, Connection::Offline, None).unwrap();
         assert_eq!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
         assert_eq!(scene.count_type(first), 2);
         scene.remove_type(first);
@@ -439,7 +403,7 @@ mod tests {
         for (auto_move, top, limit) in [(false, true, 1), (true, false, 10), (false, false, 7)] {
             scene.set_auto_move(auto_move);
             scene.set_sprite_limit(limit);
-            let menu = Menu::new(&scene, None, false, 0, top, Connection::Offline, None).unwrap();
+            let menu = Menu::new(&scene, None, top, Connection::Offline, None).unwrap();
             let checked = |cmd| {
                 let flags = menu.flags(cmd);
                 assert_eq!(flags & MF_GRAYED, 0);
@@ -453,7 +417,7 @@ mod tests {
                     assert_eq!(checked(cmd), value == limit);
                 }
             }
-            let character = Menu::new(&scene, Some(id), false, 0, top, Connection::Offline, None).unwrap();
+            let character = Menu::new(&scene, Some(id), top, Connection::Offline, None).unwrap();
             let flags = character.flags(Command::Apply(id, Action::Roam));
             assert_eq!(flags & (MF_GRAYED | MF_CHECKED), MF_CHECKED);
             assert!(
@@ -489,7 +453,7 @@ mod tests {
             scene.set_gravity(gravity);
             scene.set_screen_edges(edges);
             for target in [Some(first), Some(second), None] {
-                let menu = Menu::new(&scene, target, false, 0, true, Connection::Offline, None).unwrap();
+                let menu = Menu::new(&scene, target, true, Connection::Offline, None).unwrap();
                 let mut checked = Vec::new();
                 for &command in &menu.commands {
                     if let Command::Setting(setting) = command {
@@ -511,7 +475,7 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let id = scene.add(&sprite, (32, 447), None, Some(5));
         for pinned in [false, true] {
-            let menu = Menu::new(&scene, Some(id), false, 0, true, Connection::Offline, None).unwrap();
+            let menu = Menu::new(&scene, Some(id), true, Connection::Offline, None).unwrap();
             assert!(!menu.commands.contains(&Command::Explorer));
             let flags = |action| menu.flags(Command::Apply(id, action));
             assert_eq!(flags(Action::Physics) & MF_CHECKED == 0, pinned);

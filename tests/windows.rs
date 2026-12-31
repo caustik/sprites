@@ -26,25 +26,18 @@ fn unplugging_a_display_mid_drag_does_not_throw_the_character() {
     let pip = Sprite::load("examples/pip.spr").unwrap();
     let main = [0, 0, 800, 600];
     let time = Duration::from_millis;
-    for paused in [true, false] {
-        let mut world = Scene::new(Desktop::new([[-800, -100, 0, 500], main]).unwrap());
-        let id = world.add(&pip, (-470, 100), None, None);
-        let (actor, desktop) = world.input(id).unwrap();
-        actor.press((-460, 110), time(0));
-        actor.drag((-400, 110), desktop, time(16));
-        let remaining = Desktop::new([main]).unwrap();
-        if paused {
-            world.relayout_paused(remaining);
-        } else {
-            world.relayout(remaining);
-        }
-        let (actor, desktop) = world.input(id).unwrap();
-        actor.release((10, 110), desktop, time(32));
-        world.advance(time(128));
-        let (x, y) = world.get(id).unwrap().position();
-        assert_eq!(x, 0);
-        assert!(y > 100);
-    }
+    let mut world = Scene::new(Desktop::new([[-800, -100, 0, 500], main]).unwrap());
+    let id = world.add(&pip, (-470, 100), None, None);
+    let (actor, desktop) = world.input(id).unwrap();
+    actor.press((-460, 110), time(0));
+    actor.drag((-400, 110), desktop, time(16));
+    world.relayout(Desktop::new([main]).unwrap());
+    let (actor, desktop) = world.input(id).unwrap();
+    actor.release((10, 110), desktop, time(32));
+    world.advance(time(128));
+    let (x, y) = world.get(id).unwrap().position();
+    assert_eq!(x, 0);
+    assert!(y > 100);
 }
 
 #[test]
@@ -59,22 +52,6 @@ fn a_change_in_monitor_enumeration_order_does_not_interrupt_a_rising_ledge() {
     let higher = Window { bounds: [-300, -210, 300, 110], ..LEDGE };
     world.relayout(Desktop::new([secondary, main]).unwrap().with_windows(vec![higher]));
     assert_eq!(world.get(id).unwrap().position(), (-100, -210 - height));
-}
-
-#[test]
-fn a_paused_scene_ignores_window_motion_then_rechecks_the_new_support() {
-    let pip = Sprite::load("examples/pip.spr").unwrap();
-    let mut scene = Scene::new(layout(&[LEDGE]));
-    let at = (-100, -120 - pip.dimensions().1 as i32);
-    let id = scene.add(&pip, at, None, None);
-    scene.advance(Duration::from_secs(1));
-    let pose = scene.get(id).unwrap().pose();
-    scene.relayout_paused(layout(&[Window { bounds: [-300, -220, 300, 200], ..LEDGE }]));
-    scene.relayout_paused(layout(&[]));
-    assert_eq!(scene.get(id).unwrap().position(), at);
-    assert_eq!(scene.get(id).unwrap().pose(), pose);
-    scene.advance(Duration::from_millis(1100));
-    assert!(scene.get(id).unwrap().position().1 > at.1);
 }
 
 fn settle(actor: &mut Character, desktop: &Desktop, from: u64) {

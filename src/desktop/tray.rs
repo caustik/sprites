@@ -57,7 +57,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 pub(super) struct Tray {
     pub(super) hwnd: HWND,
     settings: Option<Child>,
-    status: (bool, Connection),
+    connection: Connection,
 }
 
 pub(super) fn caption(label: &str, connection: Connection) -> String {
@@ -88,7 +88,7 @@ impl Tray {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let tray = Self { hwnd, settings: None, status: (false, Connection::Offline) };
+        let tray = Self { hwnd, settings: None, connection: Connection::Offline };
         tray.refresh();
         Ok(tray)
     }
@@ -114,9 +114,9 @@ impl Tray {
         NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: ICON, ..Default::default() }
     }
 
-    pub(super) fn update(&mut self, paused: bool, connection: Connection) {
-        if self.status != (paused, connection) {
-            self.status = (paused, connection);
+    pub(super) fn update(&mut self, connection: Connection) {
+        if self.connection != connection {
+            self.connection = connection;
             self.refresh();
         }
     }
@@ -131,13 +131,12 @@ impl Tray {
     }
 
     fn refresh(&self) {
-        let (paused, connection) = self.status;
         let mut data = self.data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = CALLBACK;
-        data.szTip = text(&caption(if paused { "Sprites (paused)" } else { "Sprites" }, connection));
+        data.szTip = text(&caption("Sprites", self.connection));
         let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16);
-        data.hIcon = fox(size as usize, paused);
+        data.hIcon = fox(size as usize);
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         unsafe {
             if !data.hIcon.is_null()
@@ -279,17 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn tray_portrait_has_clear_corners_and_closes_its_eyes_when_paused() {
+    fn tray_portrait_keeps_clear_corners_and_native_details() {
         for size in [16, 20, 24, 32] {
-            let awake = read_icon(fox(size, false), size);
-            let sleeping = read_icon(fox(size, true), size);
+            let pixels = read_icon(fox(size), size);
             let (width, eye, scarf) = if size < 24 { (16, (5, 8), (7, 14)) } else { (24, (6, 12), (11, 21)) };
             let margin = (size - width) / 2;
             let pixel = |(x, y)| (margin + y) * size + margin + x;
-            assert_eq!(awake[0], 0);
-            assert_eq!(awake[pixel(scarf)], 0xff35d6bd);
-            assert_eq!(awake[pixel(eye)], 0xffffffff);
-            assert_eq!(sleeping[pixel(eye)], 0xff281d36);
+            assert_eq!(pixels[0], 0);
+            assert_eq!(pixels[pixel(scarf)], 0xff35d6bd);
+            assert_eq!(pixels[pixel(eye)], 0xffffffff);
         }
     }
 }

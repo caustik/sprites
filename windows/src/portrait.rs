@@ -19,9 +19,9 @@ pub(crate) fn pixels<'a, const N: usize>(rows: &'a [&[u8; N]; N], accent: u32) -
     })
 }
 
-pub(crate) fn fox(size: usize, paused: bool) -> (usize, Vec<u32>) {
+pub(crate) fn fox(size: usize) -> (usize, Vec<u32>) {
     if size >= 24 {
-        let mut rows = [
+        let rows = [
             b"  ###              ###  ",
             b" #oyo#            #oyo# ",
             b" #oooo#          #oooo# ",
@@ -47,16 +47,9 @@ pub(crate) fn fox(size: usize, paused: bool) -> (usize, Vec<u32>) {
             b"       ##ssssss##       ",
             b"         ######         ",
         ];
-        if paused {
-            rows[10] = b" #oooooooowwwwooooooor# ";
-            rows[11] = b" #roooooowwwwwwoooooor# ";
-            rows[12] = b"#rooo###owwwwwwo###ooor#";
-            rows[13] = b"#rro#####wwwwww#####orr#";
-            rows[14] = b"#rrwwwwwwww##wwwwwwwwrr#";
-        }
         return (24, pixels(&rows, ORANGE).collect());
     }
-    let mut rows = [
+    let rows = [
         b" ##          ## ",
         b" #o#        #o# ",
         b" #yr##    ##ry# ",
@@ -74,11 +67,6 @@ pub(crate) fn fox(size: usize, paused: bool) -> (usize, Vec<u32>) {
         b"    #ssttts#    ",
         b"     ######     ",
     ];
-    if paused {
-        rows[7] = b" #ooooowwoooor# ";
-        rows[8] = b"#ro###wwww###or#";
-        rows[9] = b"#rrwwww##wwwwrr#";
-    }
     (16, pixels(&rows, ORANGE).collect())
 }
 
@@ -124,7 +112,7 @@ fn large() -> Vec<u32> {
 // Export discrete icon sizes with whole blocks and transparent margins.
 // This is application artwork, independent of sprite pack playback.
 pub(crate) fn application(size: usize) -> Vec<u32> {
-    let (side, source) = if size >= 32 && size / 32 * 32 >= size / 24 * 24 { (32, large()) } else { fox(size, false) };
+    let (side, source) = if size >= 32 && size / 32 * 32 >= size / 24 * 24 { (32, large()) } else { fox(size) };
     let block = size / side;
     let margin = (size - side * block) / 2;
     let mut image = vec![0; size * size];

@@ -39,8 +39,8 @@ impl Drop for WindowIcons {
 }
 
 /// Create a native fox portrait for the caller to release with DestroyIcon.
-pub fn fox(size: usize, paused: bool) -> HICON {
-    let (width, pixels) = portrait::fox(size, paused);
+pub fn fox(size: usize) -> HICON {
+    let (width, pixels) = portrait::fox(size);
     centered(size, width, width, pixels.into_iter())
 }
 
@@ -54,7 +54,7 @@ pub fn application(size: usize) -> HICON {
 
 /// Return the native fox artwork for a file icon.
 pub fn fox_pixels(size: usize) -> (usize, Vec<u32>) {
-    portrait::fox(size, false)
+    portrait::fox(size)
 }
 
 /// Return the native ARGB pixels of a hand-drawn file icon.

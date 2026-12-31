@@ -512,7 +512,7 @@ impl Browser {
             (SURPRISE, "Surprise me"),
             (MODE, "Single view"),
             (CLEAR, "Clear search"),
-            (ISSUES, "Show skipped packs"),
+            (ISSUES, "Show skipped sprites"),
             (REFRESH, "Refresh"),
             (FORGET, "Forget folder"),
         ] {

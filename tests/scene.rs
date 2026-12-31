@@ -414,7 +414,7 @@ fn a_crowd_stays_reachable_and_can_settle_after_roaming() {
 }
 
 #[test]
-fn a_paused_display_removal_keeps_pinned_and_live_characters_reachable_after_sleep() {
+fn removing_a_display_keeps_pinned_and_live_characters_reachable_after_sleep() {
     let pip = Sprite::load("examples/pip.spr").unwrap();
     let main = [0, 0, 800, 600];
     let upper = [-100, -600, 700, 0];
@@ -425,7 +425,7 @@ fn a_paused_display_removal_keeps_pinned_and_live_characters_reachable_after_sle
     let fading = world.add(&pip, (600, 100), None, None);
     world.destroy(fading);
 
-    world.relayout_paused(Desktop::new([main]).unwrap());
+    world.relayout(Desktop::new([main]).unwrap());
     for (id, x) in [(pinned, 80), (falling, 320)] {
         assert_eq!(world.get(id).unwrap().position(), (x, 0));
     }

@@ -409,24 +409,6 @@ impl Scene {
         }
     }
 
-    /// Adopt a snapshot during a pause. A window that moved in the meantime
-    /// cannot shove a frozen character. Recheck support on the next live step.
-    pub fn relayout_paused(&mut self, mut desktop: Desktop) {
-        desktop.environment = self.desktop.environment;
-        let same_displays = desktop.same_displays(&self.desktop);
-        for member in &mut self.members {
-            let body = &mut member.body;
-            if !same_displays {
-                body.reposition(&desktop, &[], false, self.now);
-            }
-            if body.physics() && !body.held() {
-                body.next_step.get_or_insert(self.now + STEP);
-            }
-        }
-        self.desktop = desktop;
-        self.dirty = true;
-    }
-
     // An animation can remove support or touch a collector even when nobody moves.
     fn shape_due(&self, member: &Member, time: Duration) -> bool {
         self.members.len() > 1 && member.body.tangible() && member.next_shape.is_some_and(|end| end <= time)

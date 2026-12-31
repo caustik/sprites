@@ -21,7 +21,7 @@ impl Entry {
         Sprite::load(path).map_err(|error| match error.downcast_ref::<io::Error>().map(io::Error::kind) {
             Some(io::ErrorKind::NotFound) => "missing file",
             Some(io::ErrorKind::PermissionDenied) => "access denied",
-            _ => "invalid pack",
+            _ => "invalid sprite",
         })?;
         let name = path.file_stem().ok_or("missing name")?.to_string_lossy().into_owned();
         Ok(Self { name, pack: Pack::File(path.to_owned()) })
@@ -116,7 +116,7 @@ impl Index {
                 for entry in group {
                     let Pack::File(path) = &entry.pack else { continue };
                     let relative = path.strip_prefix(root)?;
-                    let parent = relative.parent().context("Missing pack directory")?;
+                    let parent = relative.parent().context("Missing sprite folder")?;
                     if !parent.as_os_str().is_empty() {
                         entry.name = format!("{}  ({})", entry.name, parent.display());
                     }
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(index.entries[1].pack, Pack::File(east));
         assert_eq!(index.entries[2].pack, Pack::File(west));
         assert_eq!(index.skipped.len(), 3);
-        assert!(index.skipped.iter().any(|name| name == "bad.spr  (invalid pack)"));
+        assert!(index.skipped.iter().any(|name| name == "bad.spr  (invalid sprite)"));
         assert!(index.skipped.iter().any(|name| name == "missing.spr  (missing file)"));
     }
 

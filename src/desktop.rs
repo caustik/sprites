@@ -9,10 +9,9 @@ mod menu;
 mod surfaces;
 mod tray;
 
-use crate::collection::{Library, Pick};
+use crate::collection::Library;
 use crate::settings::{Preferences, Setting};
-use crate::visits::Visits;
-use crate::{Cast, Open, Pack};
+use crate::{Cast, Open};
 use browser::Browser;
 use instance::{Inbox, Request};
 use keyboard::{FOCUS_CHANGED, Keyboard};
@@ -372,51 +371,14 @@ fn work_area() -> io::Result<RECT> {
     Ok(work)
 }
 
-// Display events and the optional session limit still use elapsed time.
-// Physics, animation, grabs, effects and visits share the stoppable clock.
-#[derive(Default)]
-struct Playback {
-    stopped: Option<Duration>,
-    skipped: Duration,
-    visits: Visits,
-}
-
-impl Playback {
-    fn paused(&self) -> bool {
-        self.stopped.is_some()
-    }
-
-    fn time(&self, elapsed: Duration) -> Duration {
-        self.stopped.unwrap_or(elapsed) - self.skipped
-    }
-
-    fn toggle(&mut self, elapsed: Duration) {
-        if let Some(start) = self.stopped.take() {
-            self.skipped += elapsed - start;
-        } else {
-            self.stopped = Some(elapsed);
-            self.visits.cancel();
-        }
-    }
-
-    fn visit_due(&mut self, now: Duration, scene: &Scene, fullscreen: &[RECT]) -> bool {
-        !self.paused() && self.visits.due(now, fullscreen.is_empty() && scene.can_add(1))
-    }
-
-    fn visit_deadline(&self) -> Option<Duration> {
-        self.visits.deadline().filter(|_| !self.paused()).map(|time| time + self.skipped)
-    }
-}
-
 // Windows owns the message loop during a title-bar drag. Both loops advance
-// and present the same scene on the same thread and playback clock.
+// and present the same scene on the same thread and clock.
 struct World {
     client: Client,
     views: HashMap<Id, View>,
     always_on_top: bool,
     fullscreen: Vec<RECT>,
     watch: Watch,
-    playback: Playback,
     start: Instant,
 }
 
@@ -436,10 +398,10 @@ impl World {
 
     // Return the character whose menu should open after releasing the scene borrow.
     fn input(&mut self, message: &MSG, keyboard: &mut Keyboard) -> Option<Id> {
-        let Self { client, views, playback, start, .. } = self;
+        let Self { client, views, start, .. } = self;
         let key = matches!(message.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYUP);
-        let now = playback.time(start.elapsed());
-        if (!playback.paused() && key) || matches!(message.message, FOCUS_CHANGED | WM_LBUTTONDOWN | WM_RBUTTONUP) {
+        let now = start.elapsed();
+        if key || matches!(message.message, FOCUS_CHANGED | WM_LBUTTONDOWN | WM_RBUTTONUP) {
             let focused = unsafe { GetFocus() };
             // A transfer can deliver a delayed focus notification from the previous owner.
             let stale = message.message == FOCUS_CHANGED && !focused.is_null() && message.lParam != focused as isize;
@@ -466,28 +428,21 @@ impl World {
     }
 
     // A display change can move a native window without changing the scene's
-    // position. Redraw even a paused or single-frame sprite after that snapshot.
-    fn advance(&mut self, library: HWND, change: Change, elapsed: Duration) -> bool {
-        let Self { client, views, fullscreen, watch, playback, .. } = self;
-        let now = playback.time(elapsed);
-        let paused = playback.paused();
+    // position. Redraw even a single-frame sprite after that snapshot.
+    fn advance(&mut self, library: HWND, change: Change, now: Duration) -> bool {
+        let Self { client, views, fullscreen, watch, .. } = self;
         let mut redraw = false;
-        if let Some((desktop, covered, changed)) = watch.refresh(change, elapsed, || read_desktop(library)) {
+        if let Some((desktop, covered, changed)) = watch.refresh(change, now, || read_desktop(library)) {
             redraw = changed;
             *fullscreen = covered;
             client.advance(now);
-            if paused {
-                client.scene.relayout_paused(desktop);
-            } else {
-                client.scene.relayout(desktop);
-            }
+            client.scene.relayout(desktop);
         }
         let scene = &mut client.scene;
         // A single physical sample drives both the grab and any other characters
         // attracted to it. Normal play never polls the pointer outside a grab.
         let mut point = POINT::default();
-        let track = if paused { !unsafe { GetCapture() }.is_null() } else { scene.needs_cursor() };
-        let cursor = (track && unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y));
+        let cursor = (scene.needs_cursor() && unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y));
         scene.set_cursor(cursor);
         for (id, view) in views.iter() {
             if view.last.is_some() && unsafe { IsWindowVisible(view.window.hwnd) } == 0 {
@@ -503,9 +458,8 @@ impl World {
     }
 
     fn present(&mut self, elapsed: Duration, redraw: bool) -> Result<Option<Duration>> {
-        let Self { client, views, fullscreen, playback, .. } = self;
+        let Self { client, views, fullscreen, .. } = self;
         let scene = &client.scene;
-        let paused = playback.paused();
         let mut wake = client.connection_pending().then_some(elapsed);
         let style = if self.always_on_top { WS_EX_TOPMOST } else { 0 };
         views.retain(|id, _| scene.get(*id).is_some());
@@ -516,9 +470,7 @@ impl World {
                 Entry::Vacant(entry) => entry.insert(View::new(position, &sample.image, style)?),
             };
             moves.extend(view.draw(position, sample.image, sample.opacity, fullscreen, redraw)?);
-            if (!paused || scene.get(id).is_some_and(Character::held))
-                && let Some(remaining) = sample.remaining
-            {
+            if let Some(remaining) = sample.remaining {
                 let deadline = elapsed + remaining;
                 wake = Some(wake.map_or(deadline, |time| time.min(deadline)));
             }
@@ -578,9 +530,9 @@ impl Session {
         Ok(())
     }
 
-    fn command(&mut self, handle: &Rc<RefCell<World>>, command: Command, elapsed: Duration) -> Result<()> {
+    fn command(&mut self, handle: &Rc<RefCell<World>>, command: Command) -> Result<()> {
         let mut world = handle.borrow_mut();
-        let World { client, playback, .. } = &mut *world;
+        let client = &mut world.client;
         let scene = &mut client.scene;
         match command {
             Command::Apply(id, action) => scene.perform(id, action),
@@ -626,10 +578,6 @@ impl Session {
                 scene.set_sprite_limit(limit);
                 self.preferences.set_sprite_limit(scene.sprite_limit()).context("Sprite limit applied but could not be saved")?;
             }
-            Command::Pause => {
-                playback.toggle(elapsed);
-            }
-            Command::AddPip => self.inbox.open(Request::Menu(vec![Pack::Pip]))?,
             Command::Browse => {
                 if self.browser.is_none() {
                     let shared = Rc::clone(handle);
@@ -651,8 +599,8 @@ impl Session {
             Command::CloseBrowser => self.browser = None,
             Command::Explorer => self.tray.explorer()?,
             Command::Open => {
-                if let Some(packs) = menu::choose_packs(self.tray.hwnd)? {
-                    self.inbox.open(Request::Menu(packs))?;
+                if let Some(sprites) = menu::choose_sprites(self.tray.hwnd)? {
+                    self.inbox.open(Request::Menu(sprites))?;
                 }
             }
             Command::AddFolder => {
@@ -664,7 +612,6 @@ impl Session {
                 }
             }
             Command::ForgetFolder(id) => {
-                playback.visits.cancel();
                 self.library.forget(id);
                 if let Some(browser) = &self.browser {
                     browser.select(&self.library, None)?;
@@ -672,15 +619,10 @@ impl Session {
                 self.save_folders()?;
             }
             Command::Refresh(id) => {
-                playback.visits.cancel();
                 self.library.refresh(id)?;
                 if let Some(browser) = &self.browser {
                     browser.reload(&self.library)?;
                 }
-            }
-            Command::Visits(seconds) => {
-                playback.visits.set(seconds, playback.time(elapsed));
-                self.preferences.set_visit_seconds(seconds).context("Visit interval applied but could not be saved")?;
             }
             Command::Invite(pick) => self.inbox.open(Request::Menu(vec![self.library.select(pick)?]))?,
             Command::Place(pick, origin) => self.inbox.open(Request::Place(self.library.select(pick)?, origin))?,
@@ -691,10 +633,9 @@ impl Session {
 
     fn menu(&mut self, handle: &Rc<RefCell<World>>, target: Option<Id>, owner: HWND, point: POINT) {
         let mut world = handle.borrow_mut();
-        let World { client, playback, start, .. } = &mut *world;
         let opened = Instant::now();
-        let elapsed = opened - *start;
-        client.advance(playback.time(elapsed));
+        let World { client, start, .. } = &mut *world;
+        client.advance(opened - *start);
         let scene = &mut client.scene;
         if target.is_some_and(|id| scene.get(id).is_none()) {
             return;
@@ -709,21 +650,21 @@ impl Session {
             self.tray.dismiss();
         }
         let result = match selection {
-            Ok(Some(command)) => self.command(handle, command, elapsed),
+            Ok(Some(command)) => self.command(handle, command),
             Ok(None) => Ok(()),
             Err(error) => Err(error.into()),
         };
         if let Err(error) = result {
             menu::warn(owner, &error);
         }
-        // Exclude the native menu and file picker loops from both timelines.
+        // Exclude time in native menus and file pickers from the scene clock.
         handle.borrow_mut().start += opened.elapsed();
     }
 }
 
 /// Explorer has no terminal in which to report a failed launch.
 pub fn open_files(paths: Vec<PathBuf>) -> Result<()> {
-    Open::from_shell(paths).and_then(|open| run(open, None, &[], None, None)).inspect_err(|error| menu::warn(null_mut(), error))
+    Open::from_shell(paths).and_then(|open| run(open, None, &[], None)).inspect_err(|error| menu::warn(null_mut(), error))
 }
 
 fn register_sprite_windows() -> Result<HINSTANCE> {
@@ -783,13 +724,7 @@ impl FrameTimer {
 }
 
 /// Join the existing scene or run it until the last window closes or the time limit expires.
-pub fn run(
-    open: Open,
-    duration: Option<Duration>,
-    overrides: &[Setting],
-    visit_seconds: Option<u32>,
-    relay: Option<Endpoint>,
-) -> Result<()> {
+pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay: Option<Endpoint>) -> Result<()> {
     let Some((inbox, first)) = Inbox::start(open, relay.is_some())? else {
         return Ok(());
     };
@@ -809,8 +744,6 @@ pub fn run(
             eprintln!("Could not start collection scan: {error}");
         }
     }
-    let mut playback = Playback::default();
-    playback.visits.set(visit_seconds.unwrap_or_else(|| preferences.visit_seconds()), Duration::ZERO);
     let mut arrivals = Arrivals::default();
     let mut work = work_area()?;
     arrivals.add(&mut scene, first, work);
@@ -821,8 +754,7 @@ pub fn run(
     if relay.is_some() || online {
         Session::join(&mut client, relay.as_ref())?;
     }
-    let world =
-        Rc::new(RefCell::new(World { client, views: HashMap::new(), always_on_top, fullscreen, watch, playback, start: Instant::now() }));
+    let world = Rc::new(RefCell::new(World { client, views: HashMap::new(), always_on_top, fullscreen, watch, start: Instant::now() }));
     let mut session = Session { tray, relay, browser: None, info: None, inbox, preferences, library, keyboard: Keyboard::default() };
     let timer = FrameTimer::new();
 
@@ -844,11 +776,10 @@ pub fn run(
             {
                 let owner = browser.hwnd;
                 let opened = Instant::now();
-                let elapsed = opened - world.borrow().start;
                 let action = browser.handle(&message, &session.library);
                 let modal = matches!(action, Ok(Some(Command::AddFolder)));
                 let result = match action {
-                    Ok(Some(command)) => session.command(&world, command, elapsed),
+                    Ok(Some(command)) => session.command(&world, command),
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),
                 };
@@ -897,23 +828,15 @@ pub fn run(
             }
         }
         let redraw = current.advance(library, change, elapsed);
-        let World { client, playback, fullscreen, watch, start, .. } = &mut *current;
+        let World { client, watch, start, .. } = &mut *current;
         if let Err(error) = client.poll()
             && client.connection() != Connection::Connecting
         {
             session.tray.notice(&format!("Connection stopped. {error}"));
         }
-        session.tray.update(playback.paused(), client.connection());
+        session.tray.update(client.connection());
         let scene = &mut client.scene;
-        let now = playback.time(elapsed);
-        if playback.visit_due(now, scene, fullscreen) {
-            let result = session.library.select(Pick::Surprise).and_then(|pack| session.inbox.open(Request::Visit(pack)));
-            if let Err(error) = result {
-                playback.visits.finish(now);
-                eprintln!("Could not invite a visitor: {error}");
-            }
-        }
-        match session.inbox.receive(scene, &mut playback.visits, now) {
+        match session.inbox.receive(scene) {
             Ok(Some(cast)) => {
                 work = work_area().unwrap_or(work);
                 arrivals.add(scene, cast, work);
@@ -925,7 +848,7 @@ pub fn run(
                 *start += opened.elapsed();
             }
         }
-        let mut wake = duration.into_iter().chain(watch.deadline()).chain(playback.visit_deadline()).min();
+        let mut wake = duration.into_iter().chain(watch.deadline()).min();
         if let Some(browser) = &session.browser {
             match browser.update(&session.library, scene.can_add(1), elapsed) {
                 Ok(Some(deadline)) => wake = Some(wake.map_or(deadline, |other| other.min(deadline))),
@@ -949,6 +872,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Pack;
 
     #[test]
     fn motion_wakes_once_and_idle_waits_need_no_timer() {
@@ -976,7 +900,6 @@ mod tests {
             always_on_top: true,
             fullscreen: vec![RECT { left: -100, top: -100, right: 740, bottom: 580 }],
             watch: Watch::new(),
-            playback: Playback::default(),
             start: Instant::now(),
         };
         let focus = unsafe { GetFocus() };
@@ -1084,60 +1007,6 @@ mod tests {
             arrivals.add(&mut scene, Cast::load(&[Pack::Pip]).unwrap(), work);
         }
         assert_eq!(scene.frames().map(|(_, pos, _)| pos).collect::<Vec<_>>(), [(321, 123), (32, 117), (86, 117)]);
-    }
-
-    #[test]
-    fn visits_wait_for_playback_and_skip_fullscreen_or_full_scenes() {
-        let mut scene = Scene::new(Desktop::new([[0, 0, 800, 600]]).unwrap());
-        let id = scene.add(&Pack::Pip.load().unwrap(), (50, 20), None, None);
-        let covered = [RECT { left: 0, top: 0, right: 800, bottom: 600 }];
-        let mut clock = Playback::default();
-        let sec = Duration::from_secs;
-        clock.visits.set(10, sec(0));
-        clock.toggle(sec(6));
-        assert_eq!(clock.visit_deadline(), None);
-        assert!(!clock.visit_due(clock.time(sec(100)), &scene, &[]));
-        clock.toggle(sec(100));
-        assert_eq!(clock.visit_deadline(), Some(sec(104)));
-        assert!(!clock.visit_due(clock.time(sec(104)), &scene, &covered));
-        assert!(!clock.visit_due(clock.time(sec(105)), &scene, &[]));
-        assert!(clock.visit_due(clock.time(sec(114)), &scene, &[]));
-        assert!(!clock.visit_due(clock.time(sec(115)), &scene, &covered));
-        assert!(!clock.visits.finish(clock.time(sec(115))));
-        scene.perform(id, sprites::Action::Duplicate(Scene::MAX_CHARACTERS - 1));
-        assert!(!clock.visit_due(clock.time(sec(124)), &scene, &[]));
-        scene.remove(id);
-        assert!(!clock.visit_due(clock.time(sec(125)), &scene, &[]));
-        assert!(clock.visit_due(clock.time(sec(134)), &scene, &[]));
-    }
-
-    #[test]
-    fn pause_freezes_motion_and_effects_and_resume_never_catches_up() {
-        let mut scene = Scene::new(Desktop::new([[0, 0, 800, 600]]).unwrap());
-        let pip = Open::default().load().unwrap().sprites.pop().unwrap();
-        let falling = scene.add(&pip, (50, 20), None, None);
-        let leaving = scene.add(&pip, (400, 400), None, None);
-        scene.destroy(leaving);
-        let mut playback = Playback::default();
-        let ms = Duration::from_millis;
-        scene.advance(playback.time(ms(80)));
-        let before = scene.get(falling).unwrap().position();
-        let opacity = scene.frames().find(|(id, _, _)| *id == leaving).unwrap().2.opacity;
-        playback.toggle(ms(80));
-        scene.advance(playback.time(ms(10_000)));
-        let added = scene.add(&pip, (200, 10), None, None);
-        scene.advance(playback.time(ms(20_000)));
-        assert_eq!(scene.get(falling).unwrap().position(), before);
-        assert_eq!(scene.get(added).unwrap().position(), (200, 10));
-        assert_eq!(scene.frames().find(|(id, _, _)| *id == leaving).unwrap().2.opacity, opacity);
-        playback.toggle(ms(20_000));
-        scene.advance(playback.time(ms(20_016)));
-        let dy = scene.get(falling).unwrap().position().1 - before.1;
-        assert!((1..6).contains(&dy));
-        assert!(scene.get(leaving).is_some());
-        playback.toggle(ms(20_016));
-        playback.toggle(ms(32_016));
-        assert_eq!(playback.time(ms(32_016)), ms(96));
     }
 
     #[test]

@@ -149,15 +149,6 @@ mod file {
             self.save("collections", serde_json::to_value(folders.collect::<Vec<_>>())?)
         }
 
-        pub(crate) fn visit_seconds(&self) -> u32 {
-            let seconds = self.saved.get("visitSeconds").and_then(Value::as_u64).unwrap_or_default();
-            crate::visits::INTERVALS.into_iter().map(|(_, n)| n).find(|&n| u64::from(n) == seconds).unwrap_or_default()
-        }
-
-        pub(crate) fn set_visit_seconds(&mut self, seconds: u32) -> Result<()> {
-            self.save("visitSeconds", seconds)
-        }
-
         fn save(&mut self, key: &str, value: impl Into<Value>) -> Result<()> {
             self.saved.insert(key.to_owned(), value.into());
             let path = self.path.as_ref().context("No local settings directory is available")?;
@@ -194,21 +185,17 @@ mod tests {
         let mut first = scene();
         let mut prefs = Preferences::load(Some(path.clone()), &mut first, &[]);
         assert_eq!(prefs.folders().count(), 0);
-        assert_eq!(prefs.visit_seconds(), 0);
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         prefs.set_folders([folder.as_path(), &other].into_iter()).unwrap();
-        prefs.set_visit_seconds(14_400).unwrap();
         let mut next = scene();
         let mut prefs = Preferences::load(Some(path.clone()), &mut next, &[Setting::Gravity(Gravity::Mouse)]);
         assert_eq!(prefs.folders().collect::<Vec<_>>(), [folder.as_path(), &other]);
-        assert_eq!(prefs.visit_seconds(), 14_400);
         prefs.set_folders([other.as_path()].into_iter()).unwrap();
         assert!(folder.exists());
         let mut world = scene();
         let prefs = Preferences::load(Some(path), &mut world, &[]);
         assert_eq!(world.gravity(), Gravity::Off);
         assert_eq!(prefs.folders().collect::<Vec<_>>(), [other.as_path()]);
-        assert_eq!(prefs.visit_seconds(), 14_400);
     }
 
     #[test]
@@ -303,13 +290,12 @@ mod tests {
         let file = home.path().join("settings.json");
         for (source, gravity) in [
             ("{", Gravity::On),
-            (r#"{"gravity":"moon","edges":true,"visitSeconds":1,"collections":[42,"relative"]}"#, Gravity::On),
+            (r#"{"gravity":"moon","edges":true,"collections":[42,"relative"]}"#, Gravity::On),
             (r#"{"gravity":"mouse","edges":"unknown","new":10}"#, Gravity::Mouse),
         ] {
             fs::write(&file, source).unwrap();
             let mut world = scene();
             let mut prefs = Preferences::load(Some(file.clone()), &mut world, &[]);
-            assert_eq!(prefs.visit_seconds(), 0);
             assert_eq!(prefs.folders().count(), 0);
             assert_eq!((world.gravity(), world.screen_edges()), (gravity, ScreenEdges::Bounce));
             assert_eq!(fs::read_to_string(&file).unwrap(), source);
