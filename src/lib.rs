@@ -10,7 +10,7 @@ mod sheet;
 mod terrain;
 
 pub use legacy::Original;
-pub use motion::{Action, Character, Controls, Crossing, Flight, Id, Network, Peer, Scene};
+pub use motion::{Action, Character, Controls, Crossing, Flight, Id, Network, Peer, PointerPress, Scene};
 pub use terrain::{Desktop, Gravity, ScreenEdges, Window};
 
 use std::collections::{HashMap, HashSet};

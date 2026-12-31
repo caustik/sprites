@@ -269,41 +269,92 @@ fn a_wall_near_a_shared_monitor_seam_still_bounces_a_throw() {
     assert!(scene.get(id).unwrap().position().0 < -22);
 }
 
-#[test]
-fn stopping_or_pinning_during_a_crossing_keeps_the_whole_character_reachable() {
+fn walk_to_edge(right: bool) -> (Scene, Id) {
     let pack = Sprite::load("examples/pip.spr").unwrap();
-    for pin in [false, true] {
-        let mut scene = Scene::new(desktop());
-        scene.set_screen_edges(ScreenEdges::WrapSides);
-        let fox = scene.add(&pack, (246, 167), None, None);
-        scene.control(Some((fox, Controls { right: true, ..Default::default() })));
-        scene.advance(ms(184));
-        let (x, _) = scene.get(fox).unwrap().position();
-        assert!(x > 262 && x < 300);
-        if pin {
-            scene.perform(fox, Action::Physics);
-        }
-        scene.control(None);
-        for t in (192..=900).step_by(8) {
+    let mut scene = Scene::new(desktop());
+    scene.set_screen_edges(ScreenEdges::WrapSides);
+    let fox = scene.add(&pack, (if right { 246 } else { 16 }, 167), None, None);
+    scene.control(Some((fox, Controls { left: !right, right, ..Default::default() })));
+    scene.advance(ms(184));
+    scene.control(None);
+    (scene, fox)
+}
+
+#[test]
+fn a_walker_stops_partway_across_either_edge_and_can_be_grabbed_there() {
+    for right in [false, true] {
+        let (mut scene, id) = walk_to_edge(right);
+        let mut x = scene.get(id).unwrap().position().0;
+        for t in (192..=904).step_by(8) {
             scene.advance(ms(t));
+            let next = scene.get(id).unwrap().position().0;
+            assert!(if right { next >= x } else { next <= x }, "reversed at {x}");
+            x = next;
         }
-        let (x, y) = scene.get(fox).unwrap().position();
-        assert!((0..=262).contains(&x), "stopped at {x}");
-        assert_eq!(y, 167);
-        assert_eq!(scene.get(fox).unwrap().physics(), !pin);
+        assert!(if right { (263..300).contains(&x) } else { (-37..0).contains(&x) });
+        assert!(!scene.in_motion());
+        scene.relayout(desktop());
+        scene.advance(ms(5000));
+        let (_, at, frame) = scene.frames().next().unwrap();
+        assert_eq!(at, (x, 167));
+        let pixel = frame
+            .image
+            .enumerate_pixels()
+            .find_map(|(i, j, pixel)| {
+                let px = x + i as i32;
+                (pixel[3] != 0 && (0..300).contains(&px)).then_some((px, at.1 + j as i32))
+            })
+            .expect("part of Pip is still visible");
+        let (body, desktop) = scene.input(id).unwrap();
+        body.press_displayed(pixel, at, ms(5000));
+        let dx = if right { -4 } else { 4 };
+        body.drag((pixel.0 + dx, pixel.1), desktop, ms(5016));
+        assert_eq!(body.position(), (x + dx, at.1));
+    }
+}
+
+#[test]
+fn pinning_closing_an_edge_or_removing_a_monitor_keeps_the_whole_sprite_reachable() {
+    let (mut scene, id) = walk_to_edge(true);
+    assert!(scene.get(id).unwrap().position().0 > 262);
+    scene.perform(id, Action::Physics);
+    assert_eq!(scene.get(id).unwrap().position(), (262, 167));
+    assert!(!scene.get(id).unwrap().physics());
+
+    let (mut scene, id) = walk_to_edge(false);
+    scene.set_screen_edges(ScreenEdges::Bounce);
+    assert_eq!(scene.get(id).unwrap().position(), (0, 167));
+
+    let (mut scene, id) = walk_to_edge(true);
+    scene.relayout(Desktop::new([[-300, 0, 0, 200]]).unwrap());
+    assert_eq!(scene.get(id).unwrap().position(), (-38, 167));
+}
+
+#[test]
+fn a_motionless_drop_stays_where_released_at_an_open_edge() {
+    let pack = Sprite::load("examples/pip.spr").unwrap();
+    for origin in [(-12, 60), (280, 60), (100, -14), (100, 188)] {
+        let mut scene = coast(desktop());
+        let id = scene.place(&pack, origin, None);
+        scene.advance(ms(1200));
+        assert_eq!(scene.get(id).unwrap().position(), origin);
+        assert!(!scene.in_motion());
     }
 }
 
 #[test]
 fn switching_to_full_wrap_releases_a_sleeping_walker_even_with_a_taskbar_at_the_floor() {
     let pack = Sprite::load("examples/pip.spr").unwrap();
-    let area = desktop().with_windows(vec![Window { id: 1, bounds: [0, 200, 300, 240], solid: true }]);
+    let area = Desktop::from_displays([([0, 0, 300, 240], 200)]).unwrap();
     let mut scene = Scene::new(area);
     let fox = scene.add(&pack, (90, 167), None, None);
     scene.advance(ms(40));
+    assert!(scene.available(fox, Action::DropThrough));
     scene.set_screen_edges(ScreenEdges::Wrap);
     assert!(!scene.available(fox, Action::Jump));
     scene.advance(ms(240));
+    assert!((200..240).contains(&scene.get(fox).unwrap().position().1));
+    scene.advance(ms(320));
     assert!(scene.get(fox).unwrap().position().1 < 0);
 }
 

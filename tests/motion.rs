@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sprites::Facing::{Left, Right};
-use sprites::{Character, Desktop, Sprite, State};
+use sprites::{Character, Desktop, PointerPress, Sprite, State};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -95,6 +95,24 @@ fn drag_keeps_the_grab_pixel_and_a_flick_carries_through_landing() {
     }
     assert_eq!(poses, [State::Jump(Left), State::Run(Left), State::Walk(Left), State::Stand(Left)]);
     assert!(actor.position().0 < 1050);
+}
+
+#[test]
+fn a_drag_starts_on_either_axis_and_stays_active_back_inside_the_click_area() {
+    let sprite = pip();
+    let desktop = Desktop::new([[-640, -480, 0, 0]]).unwrap();
+    let origin = (-120, -200);
+    let press = PointerPress { position: (-110, -190), threshold: (8, 3) };
+    for (dx, dy) in [(8, 0), (-8, 0), (0, 3), (0, -3)] {
+        let mut body = Character::new(&sprite, &desktop, origin, None);
+        body.press(press, ms(0));
+        body.drag((-103, -188), &desktop, ms(8));
+        assert_eq!(body.position(), origin);
+        body.drag((-110 + dx, -190 + dy), &desktop, ms(16));
+        assert_eq!(body.position(), (origin.0 + dx, origin.1 + dy));
+        body.release((-109, -191), &desktop, ms(24));
+        assert_eq!(body.position(), (origin.0 + 1, origin.1 - 1));
+    }
 }
 
 #[test]

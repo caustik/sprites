@@ -64,10 +64,11 @@ pub struct Network {
     tick: Duration,
 }
 
+// The original desktop counted up as positive. Screen coordinates count down.
 // A corner follows the horizontal link and then the vertical link.
 pub(super) fn destination(index: usize, count: usize, [dx, dy]: [i8; 2]) -> usize {
     let stride = if count == 2 { 1 } else { 2 };
-    (index as isize + dx as isize + stride * dy as isize).rem_euclid(count as isize) as usize
+    (index as isize + dx as isize - stride * dy as isize).rem_euclid(count as isize) as usize
 }
 
 impl Network {
@@ -76,6 +77,7 @@ impl Network {
         self.serial += 1;
         let peer = Peer(self.serial);
         let mut scene = Scene::new(desktop);
+        scene.desktop.environment.online = true;
         scene.now = self.now;
         scene.tick = self.tick;
         scene.set_screen_edges(ScreenEdges::Wrap);
@@ -86,7 +88,9 @@ impl Network {
     /// Disconnect and keep the local scene, including any visitors.
     pub fn leave(&mut self, peer: Peer) -> Option<Scene> {
         let index = self.peers.iter().position(|node| node.peer == peer)?;
-        Some(self.peers.remove(index).scene)
+        let mut scene = self.peers.remove(index).scene;
+        scene.desktop.environment.online = false;
+        Some(scene)
     }
 
     /// Look up a connected desktop.

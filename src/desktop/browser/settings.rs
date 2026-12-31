@@ -63,9 +63,16 @@ impl Settings {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn online_preview() -> Self {
+        Self { connection: Connection::Online(5), edges: ScreenEdges::WrapSides, ..Self::default() }
+    }
+
     pub(super) fn network_hint(self, compact: bool) -> &'static str {
         if self.relay.is_some() {
             "This relay only applies to this session."
+        } else if matches!(self.connection, Connection::Online(_)) {
+            "Toss a sprite upward or drop it on the taskbar."
         } else if compact {
             "Anyone online can send you a sprite."
         } else {

@@ -202,14 +202,16 @@ fn stationary_previews_and_packs_that_opt_out_ignore_ledges() {
         |_| Ok(include_bytes!("../examples/pip.png").to_vec()),
     )
     .unwrap();
-    let desktop = layout(&[LEDGE]);
+    let with_taskbar = |window| Desktop::from_displays([([-500, -400, 500, 448], 400)]).unwrap().with_windows(vec![window]);
+    let desktop = with_taskbar(LEDGE);
     let mut actor = Character::new(&sprite, &desktop, (-120, -300), None);
-    let raised = layout(&[Window { bounds: [-300, -340, 300, -20], ..LEDGE }]);
+    let raised = with_taskbar(Window { bounds: [-300, -340, 300, -20], ..LEDGE });
     actor.relayout(&desktop, &raised, Duration::ZERO);
     assert_eq!(actor.position(), (-120, -300));
     settle(&mut actor, &desktop, 0);
     assert_eq!(actor.position().1, 400 - sprite.dimensions().1 as i32);
     let sprite = Sprite::load("examples/pip.spr").unwrap();
+    let desktop = layout(&[LEDGE]);
     let mut preview = Character::new(&sprite, &desktop, (100, -120 - sprite.dimensions().1 as i32), Some(State::Default));
     let before = preview.position();
     let empty = layout(&[]);

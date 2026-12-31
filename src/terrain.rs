@@ -101,6 +101,7 @@ enum Side {
     Right,
 }
 
+#[derive(PartialEq)]
 struct Edge {
     window: usize,
     side: Side,
@@ -206,7 +207,7 @@ pub enum ScreenEdges {
     /// Keep the whole character on screen.
     #[default]
     Bounce,
-    /// Wrap left and right while keeping the floor and ceiling.
+    /// Wrap left and right. Online, keep a floor but allow throws up and drops below it.
     WrapSides,
     /// Wrap on both axes.
     Wrap,
@@ -217,12 +218,13 @@ pub(crate) struct Environment {
     pub gravity: Gravity,
     pub cursor: Option<Point>,
     pub edges: ScreenEdges,
+    pub online: bool,
     pub auto_move: bool,
 }
 
 impl Default for Environment {
     fn default() -> Self {
-        Self { gravity: Gravity::default(), cursor: None, edges: ScreenEdges::default(), auto_move: true }
+        Self { gravity: Gravity::default(), cursor: None, edges: ScreenEdges::default(), online: false, auto_move: true }
     }
 }
 
@@ -230,6 +232,7 @@ impl Default for Environment {
 pub struct Desktop {
     pub(crate) environment: Environment,
     areas: Vec<Rect>,
+    taskbars: Vec<(f64, Edge)>,
     windows: Vec<Window>,
     edges: Vec<Edge>,
 }
@@ -237,17 +240,29 @@ pub struct Desktop {
 impl Desktop {
     /// Each rectangle is `[left, top, right, bottom]` with exclusive right and bottom edges.
     pub fn new(areas: impl IntoIterator<Item = [i32; 4]>) -> Result<Self> {
+        Self::from_displays(areas.into_iter().map(|area| (area, area[3])))
+    }
+
+    /// Pair each display rectangle with the bottom of its work area.
+    /// A reserved strip adds a ledge without shortening the display.
+    pub fn from_displays(displays: impl IntoIterator<Item = ([i32; 4], i32)>) -> Result<Self> {
         // Enumeration order can change without a physical display change.
-        let mut areas: Vec<_> = areas.into_iter().collect();
-        areas.sort_unstable();
-        areas.dedup();
-        let mut displays = Vec::new();
-        for [left, top, right, bottom] in areas {
-            ensure!(left < right && top < bottom, "empty display area");
-            displays.push(Rect { left: left.into(), top: top.into(), right: right.into(), bottom: bottom.into() });
+        let mut displays: Vec<_> = displays.into_iter().collect();
+        displays.sort_unstable();
+        displays.dedup();
+        let mut areas = Vec::new();
+        let mut taskbars = Vec::new();
+        for ([left, top, right, bottom], work_bottom) in displays {
+            ensure!(left < right && top < work_bottom && work_bottom <= bottom, "empty display area");
+            let area = Rect { left: left.into(), top: top.into(), right: right.into(), bottom: bottom.into() };
+            if work_bottom < bottom {
+                let edge = Edge { window: 0, side: Side::Top, line: work_bottom.into(), start: area.left, end: area.right };
+                taskbars.push((area.bottom, edge));
+            }
+            areas.push(area);
         }
-        ensure!(!displays.is_empty(), "no displays available");
-        Ok(Self { environment: Environment::default(), areas: displays, windows: Vec::new(), edges: Vec::new() })
+        ensure!(!areas.is_empty(), "no displays available");
+        Ok(Self { environment: Environment::default(), areas, taskbars, windows: Vec::new(), edges: Vec::new() })
     }
 
     // Join only seams the entire sprite can cross. A bounding box around all displays would
@@ -278,21 +293,33 @@ impl Desktop {
         self.span(position, size).inset(size)
     }
 
-    pub(crate) fn same_displays(&self, other: &Self) -> bool {
-        self.areas == other.areas
+    pub(crate) fn drag_position(&self, target: Point, size: Point, fixed: bool) -> Point {
+        let bounds = if fixed { self.limits(target, size) } else { self.open_limits(target, size, 1.0) };
+        bounds.clamp(target)
     }
 
-    // While crossing an edge, ordinary contact corrections may leave part of the
-    // canvas outside. A grab, a new display layout or a spawn always uses limits().
+    pub(crate) fn same_displays(&self, other: &Self) -> bool {
+        self.areas == other.areas && self.taskbars == other.taskbars
+    }
+
+    fn vertical_exits(&self) -> bool {
+        self.environment.edges == ScreenEdges::Wrap || (self.environment.online && self.environment.edges == ScreenEdges::WrapSides)
+    }
+
     pub(crate) fn travel_limits(&self, position: Point, size: Point) -> Rect {
+        self.open_limits(position, size, 0.0)
+    }
+
+    // A drag keeps the grabbed pixel on screen. Free travel can clear the edge.
+    fn open_limits(&self, position: Point, size: Point, visible: f64) -> Rect {
         let mut bounds = self.limits(position, size);
         if self.environment.edges != ScreenEdges::Bounce {
-            bounds.left -= size.x;
-            bounds.right += size.x;
+            bounds.left -= size.x - visible;
+            bounds.right += size.x - visible;
         }
-        if self.environment.edges == ScreenEdges::Wrap {
-            bounds.top -= size.y;
-            bounds.bottom += size.y;
+        if self.vertical_exits() {
+            bounds.top -= size.y - visible;
+            bounds.bottom += size.y - visible;
         }
         bounds
     }
@@ -311,7 +338,7 @@ impl Desktop {
             }
         };
         let x = offset(from.x, to.x, bounds.left, bounds.right);
-        let y = if self.environment.edges == ScreenEdges::Wrap { offset(from.y, to.y, bounds.top, bounds.bottom) } else { 0.0 };
+        let y = if self.vertical_exits() { offset(from.y, to.y, bounds.top, bounds.bottom) } else { 0.0 };
         (x != 0.0 || y != 0.0).then_some(Point { x, y })
     }
 
@@ -337,7 +364,8 @@ impl Desktop {
     // Only the position along the edge is proportional. Artwork and travel stay in pixels.
     pub(crate) fn arrival(&self, passage: Passage, size: Point) -> Option<Point> {
         let [dx, dy] = passage.direction;
-        if self.environment.edges == ScreenEdges::Bounce || (dy != 0 && self.environment.edges != ScreenEdges::Wrap) {
+        // Both online modes accept visitors on all four edges.
+        if self.environment.edges == ScreenEdges::Bounce {
             return None;
         }
         let edge = |r: &Rect| {
@@ -416,10 +444,34 @@ impl Desktop {
         self
     }
 
+    fn surfaces(&self, ignore_windows: bool) -> impl Iterator<Item = &Edge> {
+        let windows = if ignore_windows { &[][..] } else { &self.edges };
+        let taskbars = if self.environment.edges == ScreenEdges::Wrap { &[][..] } else { &self.taskbars };
+        windows.iter().chain(taskbars.iter().map(|(_, edge)| edge))
+    }
+
+    // Only the outermost display can supply the floor. A taskbar on a shared
+    // seam is still a ledge, with another local display beneath it.
+    fn work_area(&self, mut span: Rect, x: f64, width: f64) -> Rect {
+        if let Some((_, edge)) = self.taskbars.iter().find(|(bottom, edge)| *bottom == span.bottom && edge.overlaps(x, width)) {
+            span.bottom = edge.line;
+        }
+        span
+    }
+
+    pub(crate) fn on_floor(&self, at: Point, size: Point) -> bool {
+        if self.environment.edges == ScreenEdges::Wrap {
+            return false;
+        }
+        let span = self.span(at, size);
+        let feet = at.y + size.y;
+        feet == self.work_area(span, at.x, size.x).bottom || (!self.vertical_exits() && feet == span.bottom)
+    }
+
     pub(crate) fn supports(&self, at: Point, size: Point) -> bool {
         let feet = at.y + size.y;
-        let span = (self.environment.edges == ScreenEdges::Wrap).then(|| self.span(at, size));
-        self.edges.iter().any(|edge| {
+        let span = self.vertical_exits().then(|| self.span(at, size));
+        self.surfaces(false).any(|edge| {
             edge.side == Side::Top && edge.line == feet && edge.overlaps(at.x, size.x) && span.is_none_or(|area| edge.has_room(area, size))
         })
     }
@@ -464,12 +516,18 @@ impl Desktop {
         let span = self.span(from, size);
         let bounds = span.inset(size);
         let edges = self.environment.edges;
+        let vertical = self.vertical_exits();
+        let work = self.work_area(span, from.x, size.x);
         let mut to = match edges {
             ScreenEdges::Bounce => bounds.clamp(target),
-            ScreenEdges::WrapSides => Point { x: target.x, y: target.y.clamp(bounds.top, bounds.bottom) },
-            ScreenEdges::Wrap => target,
+            ScreenEdges::WrapSides if !vertical => Point { x: target.x, y: target.y.clamp(bounds.top, bounds.bottom) },
+            // With no taskbar, the screen edge itself catches ordinary falls.
+            ScreenEdges::WrapSides if work.bottom == span.bottom && from.y <= bounds.bottom => {
+                Point { x: target.x, y: target.y.min(bounds.bottom) }
+            }
+            _ => target,
         };
-        if ignore_windows || self.edges.is_empty() {
+        if (ignore_windows || self.edges.is_empty()) && self.taskbars.is_empty() {
             return to;
         }
         // After the first impact only tangential movement remains. It can hit one more face.
@@ -477,10 +535,12 @@ impl Desktop {
         for _ in 0..2 {
             let mut x_hit = (1.0, to.x);
             let mut y_hit = (1.0, to.y);
-            for edge in &self.edges {
+            for edge in self.surfaces(ignore_windows) {
                 let wall = matches!(edge.side, Left | Right);
-                let open = edges == ScreenEdges::Wrap || (wall && edges == ScreenEdges::WrapSides);
-                if (wall && pass_sides) || (open && !edge.has_room(span, size)) {
+                let open = if wall { edges != ScreenEdges::Bounce } else { vertical };
+                // The taskbar strip is not extra clearance under a near-maximized window.
+                let room = if edge.side == Bottom { work } else { span };
+                if (wall && pass_sides) || (open && !edge.has_room(room, size)) {
                     continue;
                 }
                 let nearest = if wall { &mut x_hit } else { &mut y_hit };

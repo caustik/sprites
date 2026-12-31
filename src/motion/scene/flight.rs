@@ -74,7 +74,7 @@ impl Scene {
     pub fn send_flights(&mut self, now: Duration, mut send: impl FnMut(Flight) -> bool) -> usize {
         let mut sent = 0;
         let mut pending = Vec::new();
-        self.advance_with(now, |scene| {
+        self.advance_with(now, true, |scene| {
             scene.step(false, |member, offset| {
                 let sprite = &member.body.player.sprite;
                 let identity = match (&sprite.source, sprite.fingerprint) {
@@ -132,6 +132,8 @@ impl Scene {
             return None;
         }
         let at = self.desktop.arrival(flight.passage, size)?;
+        // A visitor can arrive before the first connected physics tick.
+        self.desktop.environment.online = true;
         let mut body = Character::at(sprite, &self.desktop, (0, 0), Some(flight.pose), self.tick);
         body.placement = super::Placement::Live;
         body.player.phase = Duration::from_millis(flight.phase_ms.into());

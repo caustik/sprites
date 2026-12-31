@@ -46,7 +46,8 @@ Use 127.0.0.1:7171 locally or wss://host/v2 for a hosted relay.
 Gravity and screen edge choices are saved. Flags override them for this session.
 --no-roam turns off Roam for this group. --state previews a pose until the first drag.
 Gravity pulls down by default. Choose off to coast or mouse to orbit the pointer.
-Edges bounce by default. Choose wrap-sides to keep the floor, or wrap for all edges.
+Edges bounce offline by default. Choose wrap-sides to keep the floor, or wrap for all edges.
+Online, throw a sprite upward or drop it on the taskbar to send it down.
 
 Poses: default, stand, walk, run, fly, jump, destroy.
 Add -left or -right to each pose except default, e.g. --state walk-left.";

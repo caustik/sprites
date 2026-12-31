@@ -8,7 +8,7 @@ pub use flight::Flight;
 pub use network::{Crossing, Network, Peer};
 
 use super::{Character, Controls, Desktop, Duration, Placement, Point, STEP, Sample, Sprite, State};
-use crate::{Gravity, ScreenEdges, Shape, Source};
+use crate::{Facing, Gravity, ScreenEdges, Shape, Source};
 use stardust::Stardust;
 use std::sync::Arc;
 
@@ -227,6 +227,14 @@ impl Scene {
     /// Add one member of a group already admitted with `can_add`. The scene shares ownership of the pack.
     pub fn add(&mut self, sprite: &Sprite, position: (i32, i32), preview: Option<State>, seed: Option<u64>) -> Id {
         let body = Character::at(sprite, &self.desktop, position, preview, self.now);
+        self.insert(body, seed, self.now)
+    }
+
+    /// Release a library preview from the same position as a desktop drag.
+    pub fn place(&mut self, sprite: &Sprite, origin: (i32, i32), seed: Option<u64>) -> Id {
+        let mut body = Character::at(sprite, &self.desktop, origin, Some(State::Stand(Facing::Right)), self.now);
+        body.position = self.desktop.drag_position(origin.into(), body.size, body.player.sprite.behavior.fixed);
+        body.launch(Point::default(), &self.desktop, self.now);
         self.insert(body, seed, self.now)
     }
 
@@ -466,7 +474,7 @@ impl Scene {
 
     /// Keep the same character and controls across a wrap. A lone online desktop still shows stardust.
     pub fn advance_local(&mut self, now: Duration, online: bool) {
-        self.advance_with(now, |scene| {
+        self.advance_with(now, online, |scene| {
             let due = |m: &Member| m.body.deadline(&scene.desktop).is_some_and(|t| t <= scene.tick) || scene.shape_due(m, scene.tick);
             if scene.dirty || scene.members.iter().any(due) {
                 scene.step(online, |_, _| false);
@@ -474,7 +482,8 @@ impl Scene {
         });
     }
 
-    fn advance_with(&mut self, now: Duration, mut step: impl FnMut(&mut Scene)) {
+    fn advance_with(&mut self, now: Duration, online: bool, mut step: impl FnMut(&mut Scene)) {
+        self.desktop.environment.online = online;
         self.now = now;
         self.tick = self.tick.max(now.saturating_sub(STEP * 32));
         while self.tick + STEP <= now {
@@ -497,15 +506,11 @@ impl Scene {
     fn step(&mut self, solo: bool, mut depart: impl FnMut(&Member, Point) -> bool) {
         self.dirty = false;
         self.update_encounters();
-        let wrapping = self.screen_edges() != ScreenEdges::Bounce;
         for member in &mut self.members {
             member.continuous = true;
             member.before = member.body.position;
             member.was_on = member.body.support;
             member.body.advance(&self.desktop, self.tick);
-            if wrapping {
-                member.body.settle_inside(&self.desktop, self.tick);
-            }
             // Resting actors stay still while contacts are rechecked. Applying
             // gravity first would move a stack until the bottom pair is solved.
             member.body.support = None;
@@ -515,7 +520,7 @@ impl Scene {
         super::contacts::resolve(&mut self.members, &self.contact_order, &self.desktop, self.tick);
         // Finish the outgoing sweep first. Only the part of the trajectory
         // that enters on the other side can hit anything there.
-        if wrapping {
+        if self.screen_edges() != ScreenEdges::Bounce {
             for i in 0..self.members.len() {
                 let member = &self.members[i];
                 if let Some(offset) = member.crossing(&self.desktop)

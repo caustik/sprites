@@ -742,6 +742,9 @@ mod tests {
             if let Some(folder) = &output {
                 let name = if name == "Library" { "Settings".to_owned() } else { format!("{name}Settings") };
                 capture(browser.hwnd, rect, dpi, &folder.join(format!("{name}.png")));
+                browser.update(&library, Settings::online_preview(), Duration::ZERO).unwrap();
+                capture(browser.hwnd, rect, dpi, &folder.join(format!("{name}Online.png")));
+                browser.update(&library, Settings::default(), Duration::ZERO).unwrap();
             }
             browser.action(LIBRARY, &library).unwrap();
         }

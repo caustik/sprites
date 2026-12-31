@@ -497,6 +497,72 @@ fn stardust(path: &Path, pip: &Sprite) -> Result<()> {
     })
 }
 
+// Two neighbours in the five-desktop ring. Pause over the taskbar before
+// releasing Pip, then flick him back up after he lands on the lower desktop.
+fn taskbar(path: &Path) -> Result<()> {
+    use network::{ACCENTS, H, W, wallpaper};
+    use sprites::Original;
+
+    const BOTTOM: i32 = H + 23;
+    let mut net = sprites::Network::default();
+    let mut peers = Vec::new();
+    for _ in 0..5 {
+        let peer = net.join(Desktop::from_displays([([0, 0, W, BOTTOM], H)])?);
+        net.scene_mut(peer).unwrap().set_screen_edges(ScreenEdges::WrapSides);
+        peers.push(peer);
+    }
+    let pip = Original::Pip.load()?;
+    let start = (W / 2 - pip.dimensions().0 as i32 / 2, H - pip.dimensions().1 as i32);
+    let mut actor = (peers[0], net.scene_mut(peers[0]).unwrap().add(&pip, start, None, None));
+    let panels = [0, 3].map(|i| {
+        let mut panel = Canvas(RgbaImage::new(W as u32, BOTTOM as u32));
+        image::imageops::replace(&mut panel.0, &wallpaper(i).0, 0, 0);
+        panel.rect(0, H, W, BOTTOM - H, 0x302c52);
+        panel.rect(0, H, W, 1, ACCENTS[i]);
+        panel.text(10, H + 5, &format!("{:02}", i + 1), 2, ACCENTS[i]);
+        for (j, color) in [MINT, GOLD, 0xf7a6b7].into_iter().enumerate() {
+            panel.rect(W / 2 - 22 + 17 * j as i32, H + 7, 10, 10, color);
+        }
+        (i, panel)
+    });
+    let stride = BOTTOM + 17;
+    let mut sky = Canvas(RgbaImage::new((W + 16) as u32, (2 * stride + 8) as u32));
+    sky.rect(0, 0, W + 16, 2 * stride + 8, 0x12122c);
+    render_on(path, &sky, 134, |frame, tick, now| {
+        for crossing in net.advance(now) {
+            actor = crossing.to;
+        }
+        let pointer = match tick {
+            14..=38 => Some((0, 116 - (tick - 14).min(7) * 3 + (tick - 21).clamp(0, 10) * 3, 14, 38)),
+            75..=85 => Some((3, 116 - (tick - 82).max(0) * 26, 75, 85)),
+            _ => None,
+        };
+        if let Some((i, y, press, release)) = pointer {
+            assert_eq!(actor.0, peers[i]);
+            let (body, desktop) = net.scene_mut(actor.0).unwrap().input(actor.1).unwrap();
+            let point = (W / 2, y);
+            if tick == press {
+                body.press(point, now);
+            } else if tick == release {
+                body.release(point, desktop, now);
+            } else {
+                body.drag(point, desktop, now);
+            }
+        }
+        for (row, (i, wallpaper)) in panels.iter().enumerate() {
+            let y = 8 + row as i32 * stride;
+            let mut panel = Canvas(wallpaper.0.clone());
+            panel.draw(net.scene(peers[*i]).unwrap());
+            image::imageops::replace(&mut frame.0, &panel.0, 8, y.into());
+            if let Some((at, py, _, release)) = pointer
+                && at == *i
+            {
+                frame.pointer(8 + W / 2, y + py, tick < release);
+            }
+        }
+    })
+}
+
 fn connected(path: &Path) -> Result<()> {
     let mut net = sprites::Network::default();
     let mut screens = Vec::new();
@@ -528,6 +594,7 @@ fn main() -> Result<()> {
         return friends::record(folder);
     }
     visitors(&folder.join("Visitors.gif"))?;
+    taskbar(&folder.join("Taskbar.gif"))?;
     connected(&folder.join("Network.gif"))?;
     let pip = Sprite::load("examples/pip.spr")?;
     let star = Sprite::load("examples/glint.spr")?;

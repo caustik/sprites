@@ -382,6 +382,69 @@ async fn background_desktops_wake_for_neighbours_and_the_return_of_the_last_spri
 }
 
 #[tokio::test]
+async fn default_desktops_can_drop_pip_through_the_taskbar_and_throw_him_back_up() {
+    let relay = Relay::start().await;
+    let wake = Arc::new(Notify::new());
+    let mut clients = Vec::new();
+    let ms = Duration::from_millis;
+    for count in 1..=5 {
+        let mut client = Client::new(Scene::new(Desktop::from_displays([([0, 0, 300, 248], 200)]).unwrap()));
+        let signal = wake.clone();
+        client.start_relay(Endpoint::local(relay.address).unwrap(), move || signal.notify_one()).unwrap();
+        clients.push(client);
+        // Join in order, as the original client did. Leave gravity and edges at their defaults.
+        wait_for(&wake, || {
+            for client in &mut clients {
+                client.poll().unwrap();
+            }
+            clients.iter().all(|c| c.connection() == Connection::Online(count))
+        })
+        .await;
+        if count != 2 && count != 5 {
+            continue;
+        }
+        let below = if count == 2 { 1 } else { 3 };
+        let start = ms(count as u64 * 1000);
+        for client in &mut clients {
+            client.advance(start);
+        }
+        let home = &mut clients[0];
+        let id = home.scene.add(&Original::Pip.load().unwrap(), (80, 167), None, None);
+        let (body, desktop) = home.scene.input(id).unwrap();
+        body.press((98, 182), start);
+        body.drag((98, 220), desktop, start + ms(64));
+        body.release((98, 220), desktop, start + ms(200));
+        assert_eq!(home.advance(start + ms(320)), 0);
+        assert!((205..248).contains(&home.scene.get(id).unwrap().position().1));
+        assert_eq!(home.advance(start + ms(416)), 1);
+        assert!(home.scene.get(id).is_none());
+        home.sync().await.unwrap();
+
+        let lower = &mut clients[below];
+        lower.advance(start + ms(416));
+        assert_eq!(lower.sync().await.unwrap(), 1);
+        let (visitor, (x, y), _) = lower.scene.frames().next().unwrap();
+        assert!(y < 0 && lower.scene.stardust(visitor).is_some());
+        assert_eq!(lower.advance(start + ms(592)), 0);
+        let (body, desktop) = lower.scene.input(visitor).unwrap();
+        let y = body.position().1;
+        assert!(y > 0);
+        body.press((x, y), start + ms(592));
+        body.release((x, 0), desktop, start + ms(632));
+        assert_eq!(lower.advance(start + ms(688)), 1);
+        lower.sync().await.unwrap();
+        let home = &mut clients[0];
+        home.advance(start + ms(688));
+        assert_eq!(home.sync().await.unwrap(), 1);
+        let (returned, (_, y), _) = home.scene.frames().next().unwrap();
+        assert!(y > 200 && home.scene.stardust(returned).is_some());
+        assert_eq!(home.advance(start + ms(752)), 0);
+        assert!(home.scene.get(returned).unwrap().position().1 < 167);
+        home.scene.remove(returned);
+    }
+}
+
+#[tokio::test]
 async fn a_solo_wrap_has_stardust_and_keeps_the_same_sprite_until_a_neighbour_joins() {
     let relay = Relay::start().await;
     let wake = Arc::new(Notify::new());

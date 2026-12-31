@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use sprites::{Action, Controls, Desktop, Id, Scene, Sprite, State, Window};
+use sprites::{Action, Controls, Desktop, Gravity, Id, Scene, Sprite, State, Window};
 
 fn ms(time: u64) -> Duration {
     Duration::from_millis(time)
@@ -36,6 +36,15 @@ fn gap(world: &Scene, first: Id, second: Id, vertical: bool) -> Option<i32> {
     let near = edge(first, true);
     let far = edge(second, false);
     near.iter().filter_map(|(line, start)| far.get(line).map(|end| end - start - 1)).min()
+}
+
+fn check_passenger(world: &Scene, rider: Id, base: Id, time: u64) {
+    let distance = gap(world, rider, base, true).expect("still above the perch");
+    assert!(distance >= 0, "overlap at {time} ms: {distance}");
+    if world.available(rider, Action::Jump) {
+        assert!(distance <= 1, "unsupported at {time} ms: {distance}");
+    }
+    assert!(matches!(world.get(rider).unwrap().pose(), State::Stand(_)));
 }
 
 fn fixture(flags: &str) -> Sprite {
@@ -83,7 +92,9 @@ fn one_sprite_can_rest_on_another_then_fall_when_it_leaves() {
     assert!(matches!(actor.pose(), State::Stand(_)));
     assert!(world.frames().all(|(_, _, frame)| frame.remaining.unwrap() > ms(8)));
     world.remove(low);
-    run(&mut world, 1800, 2800);
+    world.advance(ms(1808));
+    assert!(matches!(world.get(high).unwrap().pose(), State::Jump(_)));
+    run(&mut world, 1808, 2800);
     assert_eq!(world.get(high).unwrap().position(), (340, 367));
 }
 
@@ -96,22 +107,45 @@ fn partial_overhangs_land_on_the_visible_surface_and_empty_corners_fall_past() {
         let low = world.add(&pack, (340, 367), None, None);
         run(&mut world, 0, 1500);
         let settled = world.get(high).unwrap().position();
-        for time in (1504..5500).step_by(16) {
+        assert!(world.available(high, Action::Jump));
+        for time in (1504..5500).step_by(8) {
             world.advance(ms(time));
             let (x, y) = world.get(high).unwrap().position();
             assert_eq!(x, 340 + dx);
-            let distance = gap(&world, high, low, true);
             if dx == 35 {
                 assert_eq!(y, 367);
-                assert_eq!(distance, None);
+                assert_eq!(gap(&world, high, low, true), None);
             } else {
-                assert!(distance.is_some_and(|d| (0..=1).contains(&d)), "gap at {dx} after {time} ms: {distance:?}");
+                check_passenger(&world, high, low, time);
                 if dx == 0 {
                     assert_eq!(y, settled.1, "an idle animation must not bounce the stack");
                 }
             }
         }
     }
+}
+
+#[test]
+fn an_idle_gap_cannot_move_an_overhanging_passenger_without_gravity() {
+    let pip = Sprite::load("examples/pip.spr").unwrap();
+    let mut world = scene();
+    let high = world.add(&pip, (320, 50), None, None);
+    let low = world.add(&pip, (340, 367), None, None);
+    run(&mut world, 0, 1600);
+    world.set_gravity(Gravity::Off);
+    let start = world.get(high).unwrap().position();
+    let mut released = false;
+    for time in (1608..2700).step_by(8) {
+        world.advance(ms(time));
+        assert_eq!(world.get(high).unwrap().position(), start);
+        check_passenger(&world, high, low, time);
+        released |= !world.available(high, Action::Jump);
+    }
+    assert!(released);
+    world.set_gravity(Gravity::On);
+    run(&mut world, 2700, 2800);
+    assert!(world.get(high).unwrap().position().1 > start.1);
+    assert!(world.available(high, Action::Jump));
 }
 
 #[test]
@@ -153,12 +187,15 @@ fn pip_lands_on_a_shell_or_a_frog_and_falls_when_they_walk_away() {
         let low = world.add(&base, (340, 400 - base.dimensions().1 as i32), None, None);
         let high = world.add(&pip, (344, 90), None, None);
         run(&mut world, 0, 1200);
-        // Follow a full idle cycle, including the instant Pogo straightens up.
+        // A retreating outline releases Pip until his feet reach it again.
+        assert!(world.available(high, Action::Jump), "{name}");
+        let mut fell = false;
         for time in (1200..4000).step_by(8) {
             world.advance(ms(time));
-            let distance = gap(&world, high, low, true);
-            assert!(matches!(distance, Some(0 | 1)), "{name} at {time} ms: {distance:?}");
+            check_passenger(&world, high, low, time);
+            fell |= !world.available(high, Action::Jump);
         }
+        assert!(fell && world.available(high, Action::Jump), "{name}");
         world.control(Some((low, Controls { right: true, ..Default::default() })));
         run(&mut world, 4000, 5800);
         assert_eq!(world.get(high).unwrap().position().1, 400 - pip.dimensions().1 as i32, "{name}");

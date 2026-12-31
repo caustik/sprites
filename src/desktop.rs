@@ -30,7 +30,7 @@ use tray::Tray;
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
-use sprites::{Action, Character, Desktop, Id, Sample, Scene, ScreenEdges};
+use sprites::{Action, Character, Desktop, Id, PointerPress, Sample, Scene, ScreenEdges};
 use sprites_relay::{Client, Connection, Endpoint};
 use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -39,7 +39,9 @@ use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThreadId, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer,
     TIMER_MODIFY_STATE,
 };
-use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, GetFocus, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
 };
@@ -269,14 +271,19 @@ struct View {
     last: Option<(Arc<RgbaImage>, u8)>,
 }
 
+fn pointer_press(point: POINT, dpi: u32) -> PointerPress {
+    let distance = |metric| unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(1) as u32;
+    PointerPress { position: (point.x, point.y), threshold: (distance(SM_CXDRAG), distance(SM_CYDRAG)) }
+}
+
 impl Window {
     fn pointer(&self, position: (i32, i32), character: &mut Character, message: &MSG, desktop: &Desktop, now: Duration) {
-        let point = (message.pt.x, message.pt.y);
         if message.message == WM_LBUTTONDOWN {
             unsafe { SetCapture(self.hwnd) };
-            character.press_displayed(point, position, now);
+            let press = pointer_press(message.pt, unsafe { GetDpiForWindow(self.hwnd) });
+            character.press_displayed(press, position, now);
         } else if message.message == WM_LBUTTONUP && character.held() {
-            character.release(point, desktop, now);
+            character.release((message.pt.x, message.pt.y), desktop, now);
             self.release_pointer();
         }
     }
@@ -412,7 +419,11 @@ impl Arrivals {
         for (sprite, position) in cast.sprites.iter().zip(positions) {
             let seed = cast.seed.map(|s| s.wrapping_add(self.count));
             self.count += 1;
-            scene.add(sprite, position, cast.pose, seed);
+            if cast.origin.is_some() {
+                scene.place(sprite, position, seed);
+            } else {
+                scene.add(sprite, position, cast.pose, seed);
+            }
         }
     }
 

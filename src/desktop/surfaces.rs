@@ -77,6 +77,13 @@ fn covers([l, t, r, b]: [i32; 4], screen: &RECT) -> bool {
     l <= screen.left && t <= screen.top && r >= screen.right && b >= screen.bottom
 }
 
+fn desktop(displays: &[MONITORINFO]) -> Result<Desktop> {
+    Desktop::from_displays(displays.iter().map(|display| {
+        let r = display.rcWork;
+        ([r.left, r.top, r.right, display.rcMonitor.bottom], r.bottom)
+    }))
+}
+
 pub(super) fn read_desktop(library: HWND) -> Result<(Desktop, Vec<RECT>)> {
     unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -121,11 +128,7 @@ pub(super) fn read_desktop(library: HWND) -> Result<(Desktop, Vec<RECT>)> {
             }
         }
     }
-    let areas = displays.iter().map(|display| {
-        let r = display.rcWork;
-        [r.left, r.top, r.right, r.bottom]
-    });
-    Ok((Desktop::new(areas)?.with_windows(windows), fullscreen))
+    Ok((desktop(&displays)?.with_windows(windows), fullscreen))
 }
 
 // Out-of-context callbacks run on the message thread. Never enumerate other windows
@@ -235,6 +238,32 @@ mod tests {
         assert!(!application_window(other.hwnd, library.hwnd));
         assert!(!application_window(library.hwnd, null_mut()));
         assert!(geometry(library.hwnd, library.hwnd).is_none(), "hidden windows have no edges");
+    }
+
+    #[test]
+    fn a_taskbar_at_a_shared_seam_does_not_create_a_network_exit() {
+        use sprites::{Gravity, Original, Scene, ScreenEdges};
+        let display = |left, top| {
+            let rc = RECT { left, top, right: left + 640, bottom: top + 480 };
+            MONITORINFO { rcMonitor: rc, rcWork: RECT { bottom: rc.bottom - 48, ..rc }, ..Default::default() }
+        };
+        let mut scene = Scene::new(desktop(&[display(0, -480), display(320, 0)]).unwrap());
+        scene.set_screen_edges(ScreenEdges::WrapSides);
+        scene.set_gravity(Gravity::Off);
+        scene.advance_local(Duration::ZERO, true);
+        let pip = Original::Pip.load().unwrap();
+        for (x, t) in [(120, 0), (420, 96)] {
+            let id = scene.add(&pip, (x, -100), None, None);
+            let (body, desktop) = scene.input(id).unwrap();
+            body.press((x, -100), Duration::from_millis(t));
+            body.release((x, -16), desktop, Duration::from_millis(t + 48));
+            scene.advance_local(Duration::from_millis(t + 96), true);
+            assert_eq!(scene.stardust(id).is_some(), x == 120);
+            if x == 420 {
+                assert!(scene.get(id).unwrap().position().1 > 0);
+            }
+            scene.remove(id);
+        }
     }
 
     #[test]

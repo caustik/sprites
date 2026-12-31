@@ -11,8 +11,8 @@ use std::{fs::File, path::Path, time::Duration};
 
 pub(super) const W: i32 = 230;
 pub(super) const H: i32 = 134;
-const ORIGINS: [(i32, i32); 5] = [(290, 222), (564, 222), (290, 412), (290, 32), (16, 222)];
-const ACCENTS: [u32; 5] = [0xc2aaff, MINT, 0xff91ba, 0x84dcff, GOLD];
+const ORIGINS: [(i32, i32); 5] = [(290, 222), (564, 222), (290, 32), (290, 412), (16, 222)];
+pub(super) const ACCENTS: [u32; 5] = [0xc2aaff, MINT, 0x84dcff, 0xff91ba, GOLD];
 pub(super) const FRAMES: i32 = 256;
 
 fn sparkle(c: &mut Canvas, x: i32, y: i32, r: i32, color: u32) {
@@ -49,13 +49,13 @@ fn backdrop() -> Canvas {
     c
 }
 
-fn wallpaper(index: usize) -> Canvas {
+pub(super) fn wallpaper(index: usize) -> Canvas {
     let mut c = Canvas(RgbaImage::new(W as u32, H as u32));
     let palette = [
         [0x252151, 0x342765, 0x553581, 0x77418a, 0xb05a98, 0xf28791, 0x453669, 0x292041],
         [0x124556, 0x176272, 0x258383, 0x48a190, 0x86c89f, 0xcbe3ac, 0x275762, 0x162f48],
-        [0x583776, 0x854882, 0xb65888, 0xe47688, 0xfba189, 0xffce90, 0x604779, 0x332955],
         [0x212554, 0x2c3b75, 0x385892, 0x487db7, 0x79afd1, 0xc4dfe5, 0x4f609a, 0x2f376c],
+        [0x583776, 0x854882, 0xb65888, 0xe47688, 0xfba189, 0xffce90, 0x604779, 0x332955],
         [0x944b7c, 0xc56684, 0xf4867d, 0xffa883, 0xffc685, 0xffdf97, 0xac5e79, 0x643960],
     ][index];
     for (i, &col) in palette[..6].iter().enumerate() {
@@ -64,14 +64,14 @@ fn wallpaper(index: usize) -> Canvas {
     for i in 0..42 {
         let x = (i * 47 + index as i32 * 17) % W;
         let y = (i * i * 11 + i * 9 + 7) % 73;
-        if index == 0 || index == 3 {
+        if index == 0 || index == 2 {
             c.rect(x, y, 1, 1, 0xd6d5ff);
         } else if i % 4 == 0 {
             c.rect(x, y, 22 + i % 15, 2, palette[(y / 17 + 1) as usize]);
         }
     }
-    let (sx, sy) = [(186, 22), (185, 58), (57, 75), (47, 28), (46, 60)][index];
-    c.disc(sx, sy, if index == 2 { 24 } else { 15 }, 0xffecbc);
+    let (sx, sy) = [(186, 22), (185, 58), (47, 28), (57, 75), (46, 60)][index];
+    c.disc(sx, sy, if index == 3 { 24 } else { 15 }, 0xffecbc);
     if index == 0 {
         c.disc(sx + 6, sy - 5, 13, palette[1]);
     }
@@ -96,7 +96,7 @@ fn wallpaper(index: usize) -> Canvas {
                 }
             }
         }
-    } else if index == 2 {
+    } else if index == 3 {
         c.rect(0, 93, W, 42, 0x805288);
         for i in 0..40 {
             c.rect((i * 73) % W, 94 + i, 31, 1, 0xb5689b);
@@ -214,7 +214,7 @@ impl Screen {
         let glint = Original::Glint.load()?;
         if index == 0 {
             scene.add(&glint, (103, 38), None, None);
-        } else if index == 3 {
+        } else if index == 2 {
             let wisp = Original::Wisp.load()?;
             scene.add(&wisp, (W / 2 - wisp.dimensions().0 as i32 / 2, 49), None, None);
         } else if index == 4 {
@@ -246,7 +246,7 @@ impl Screen {
             // With a real network, brake when Wisp reaches the middle of the
             // destination. A fixed timer could try to stop it while still in transit.
             let y = scene.get(id).unwrap().position().1;
-            let brake = (self.index == 2 && tick < 121 && y >= 48) || (self.index == 3 && tick > 121 && y <= 64);
+            let brake = (self.index == 3 && tick < 121 && y >= 48) || (self.index == 2 && tick > 121 && y <= 64);
             match tick {
                 61 | 121 => scene.control(Some((id, Controls { up: tick == 121, down: tick == 61, ..Default::default() }))),
                 _ if live && brake => scene.control(Some((id, Controls::default()))),
@@ -327,6 +327,6 @@ pub(super) fn record(path: &Path, mut advance: impl FnMut(i32) -> Result<Snapsho
         }
         gif.encode_frame(Frame::from_parts(frame.0, 0, 0, Delay::from_numer_denom_ms(40, 1)))?;
     }
-    anyhow::ensure!(route == [(5, 1), (1, 2), (4, 1), (1, 3), (3, 1), (1, 4), (2, 1), (1, 5)], "unexpected crossings: {route:?}");
+    anyhow::ensure!(route == [(5, 1), (1, 2), (3, 1), (1, 4), (4, 1), (1, 3), (2, 1), (1, 5)], "unexpected crossings: {route:?}");
     Ok(())
 }

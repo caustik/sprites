@@ -418,6 +418,23 @@ mod tests {
     }
 
     #[test]
+    fn a_library_drop_partly_offscreen_starts_at_the_drawn_position() {
+        let work = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 640, bottom: 432 };
+        let mut scene = Scene::new(Desktop::from_displays([([0, 0, 640, 480], work.bottom)]).unwrap());
+        scene.set_screen_edges(ScreenEdges::WrapSides);
+        scene.advance_local(Duration::ZERO, true);
+        let origin = (120, 460);
+        let cast = Request::Place(Pack::PIP, origin).load().accept(&mut scene).unwrap().unwrap();
+        super::super::Arrivals::default().add(&mut scene, cast, work);
+        let (id, position, _) = scene.frames().next().unwrap();
+        assert_eq!(position, origin);
+        scene.advance_local(Duration::from_millis(80), true);
+        assert!((461..480).contains(&scene.get(id).unwrap().position().1));
+        scene.advance_local(Duration::from_millis(160), true);
+        assert!(scene.get(id).unwrap().position().1 < 0 && scene.stardust(id).is_some());
+    }
+
+    #[test]
     fn a_drop_preserves_its_position_without_moving_the_next_invitation() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
         let mut arrivals = super::super::Arrivals::default();

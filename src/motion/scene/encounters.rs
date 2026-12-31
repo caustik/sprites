@@ -73,7 +73,7 @@ impl Scene {
             || body.support.is_some()
             || body.velocity.y != 0.0
             || body.velocity.x.abs() > 150.0
-            || body.position.y >= self.desktop.limits(body.position, body.size).bottom
+            || self.desktop.on_floor(body.position, body.size)
         {
             return false;
         }

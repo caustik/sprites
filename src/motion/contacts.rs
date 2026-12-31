@@ -107,9 +107,14 @@ impl Member {
         {
             return false;
         }
-        let Some(hit) = self.contact(other) else {
-            return false;
+        let hit = if self.was_on == Some(other.id) {
+            self.resting(other, false, time)
+        } else if other.was_on == Some(self.id) {
+            other.resting(self, true, time)
+        } else {
+            self.contact(other)
         };
+        let Some(hit) = hit else { return false };
         let first = self.body.player.sprite.behavior;
         let second = other.body.player.sprite.behavior;
         if first.collector && second.item {
@@ -159,21 +164,23 @@ impl Member {
         distance.is_finite().then_some(distance)
     }
 
-    fn resting(&self, base: &Self, reverse: bool) -> Option<Contact> {
+    fn resting(&mut self, base: &Self, reverse: bool, time: Duration) -> Option<Contact> {
         let mut separation = self.distance(base, true)?;
-        let previous = base.before.y - self.before.y;
-        // Keep the settled height through the one-pixel bob of an idle pose.
-        // Walking off a silhouette or losing a whole surface still releases it.
-        let stationary = |m: &Self| m.before.x == m.body.position.x && m.before.y == m.body.position.y;
-        let idle = stationary(self) && stationary(base);
-        let pixel = f64::from(self.shape.pixel_size.max(base.shape.pixel_size));
-        let gap = previous - separation;
-        if idle && (0.0..=pixel).contains(&gap) {
-            separation = previous;
+        let distance = base.body.position.y - self.body.position.y;
+        if distance > separation {
+            if self.body.position != self.before || base.body.position != base.before {
+                return None;
+            }
+            // Hold still through a one-pixel idle bob. A larger gap starts a
+            // fall in the current pose so the same feet meet the new surface.
+            let pixel = f64::from(self.shape.pixel_size.max(base.shape.pixel_size));
+            if distance - separation > pixel {
+                self.body.next_step = Some(time + super::STEP);
+                return None;
+            }
+            separation = distance;
         }
-        // Follow a shifting idle pose without toggling into the jump animation.
-        let follow = idle && gap <= 4.0 * pixel;
-        (follow || self.body.position.y + separation >= base.body.position.y).then_some(Contact { vertical: true, reverse, separation })
+        Some(Contact { vertical: true, reverse, separation })
     }
 
     fn overlap(&self, other: &Self) -> Option<Contact> {
@@ -196,12 +203,6 @@ impl Member {
     fn contact(&self, other: &Self) -> Option<Contact> {
         let a = self.shape.bounds?;
         let b = other.shape.bounds?;
-        if self.was_on == Some(other.id) {
-            return self.resting(other, false);
-        }
-        if other.was_on == Some(self.id) {
-            return other.resting(self, true);
-        }
         let start = Point { x: self.before.x - other.before.x, y: self.before.y - other.before.y };
         let travel = Point {
             x: (self.body.position.x - self.before.x) - (other.body.position.x - other.before.x),

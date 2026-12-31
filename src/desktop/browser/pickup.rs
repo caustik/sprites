@@ -1,18 +1,16 @@
 //! A captured preview is only a temporary layered window. Admission into
 //! the scene happens once, on release, through the normal pack loader.
 
-use super::super::View as SpriteView;
+use super::super::{View as SpriteView, pointer_press};
 use super::*;
-use windows_sys::Win32::Foundation::SIZE;
-use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use sprites::PointerPress;
 
 pub(super) struct Pickup {
     index: usize,
     pick: Pick,
     source: RECT,
-    start: POINT,
+    press: PointerPress,
     offset: POINT,
-    threshold: SIZE,
     ghost: Option<SpriteView>,
     shadows: bool,
 }
@@ -30,14 +28,12 @@ impl Pickup {
         if !(0..width).contains(&offset.x) || !(0..height).contains(&offset.y) {
             offset = POINT { x: width / 2, y: height / 2 };
         }
-        let threshold = unsafe {
-            SIZE { cx: GetSystemMetricsForDpi(SM_CXDRAG, dpi as u32).max(1), cy: GetSystemMetricsForDpi(SM_CYDRAG, dpi as u32).max(1) }
-        };
-        Some(Self { index, pick, source, start, offset, threshold, ghost: None, shadows })
+        let press = pointer_press(start, dpi as u32);
+        Some(Self { index, pick, source, press, offset, ghost: None, shadows })
     }
 
     fn moved(&self, point: POINT) -> bool {
-        self.ghost.is_some() || (point.x - self.start.x).abs() >= self.threshold.cx || (point.y - self.start.y).abs() >= self.threshold.cy
+        self.ghost.is_some() || self.press.moved((point.x, point.y))
     }
 
     fn position(&self, point: POINT) -> (i32, i32) {
@@ -161,15 +157,29 @@ mod tests {
     const PICK: Pick = Pick::Named { collection: 2, entry: 7 };
 
     #[test]
-    fn a_click_invites_once_and_a_drag_back_to_the_library_cancels() {
+    fn library_and_desktop_drags_start_at_the_same_windows_distances() {
+        use sprites::{Character, Desktop, Original};
+
         let library = RECT { left: 0, top: 0, right: 800, bottom: 600 };
-        let card = RECT { left: 200, top: 100, right: 380, bottom: 280 };
-        let press = POINT { x: 290, y: 160 };
-        let pickup = Pickup::new(0, PICK, card, press, &RgbaImage::new(38, 33), 96, true).unwrap();
-        let click = POINT { x: press.x + pickup.threshold.cx - 1, ..press };
-        assert_eq!(pickup.release(click, library), Some(Command::Invite(PICK)));
-        assert_eq!(pickup.release(POINT { x: click.x + 1, ..click }, library), None);
-        assert_eq!(pickup.release(POINT { x: 520, y: 160 }, library), None);
+        let desktop = Desktop::new([[0, 0, 800, 600]]).unwrap();
+        let pip = Original::Pip.load().unwrap();
+        let origin = (270, 145);
+        for dpi in [96, 144, 192] {
+            let side = px(180, dpi);
+            let card = RECT { left: 200, top: 100, right: 200 + side, bottom: 100 + side };
+            let press = POINT { x: 290, y: 160 };
+            let pickup = Pickup::new(0, PICK, card, press, &RgbaImage::new(38, 33), dpi, true).unwrap();
+            let (dx, dy) = pickup.press.threshold;
+            let click = POINT { x: press.x + dx as i32 - 1, y: press.y + dy as i32 - 1 };
+            for (point, moved) in [(click, false), (POINT { x: click.x + 1, ..click }, true), (POINT { y: click.y + 1, ..click }, true)] {
+                let mut body = Character::new(&pip, &desktop, origin, None);
+                body.press_displayed(pointer_press(press, dpi as u32), origin, Duration::ZERO);
+                body.release((point.x, point.y), &desktop, Duration::from_millis(40));
+                assert_eq!(body.position() != origin, moved);
+                assert_eq!(pickup.release(point, library), (!moved).then_some(Command::Invite(PICK)));
+            }
+            assert_eq!(pickup.release(POINT { x: 520, y: 160 }, library), None);
+        }
     }
 
     #[test]

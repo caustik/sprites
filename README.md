@@ -57,7 +57,9 @@ Sprites remembers **Auto move**, **Always on top** and **Show shadows**. All thr
 
 ### Connected desktops
 
-Throw Pip off either side of your screen. With **1 online**, he wraps around to the other side with a trail of stardust. With **2 online** or more, he can land on someone else's desktop, and they can throw him back.
+Throw Pip left, right or up. To send him down, drag his feet past the top of the taskbar and let go. He falls off your screen and into the next desktop from above. You can do this straight from the Library too. If the taskbar is hidden, drag him partway off the bottom of the screen.
+
+With **1 online**, Pip wraps around your own desktop with a trail of stardust. With **2 online** or more, he can land on someone else's desktop, and they can throw him back.
 
 ![Five connected desktops. Pip flies across the middle screen and back while Wisp travels up and down.](docs/Connected.gif)
 
@@ -69,7 +71,7 @@ You can throw anyone in **Pip & friends**. Custom sprites can travel too if you 
 
 Visitors arrive with the same stardust. A nearby character may turn to watch them land.
 
-Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline.
+Ordinary falls stop at the floor. Choose **Wrap all edges** to let falling sprites travel too. Choosing **Bounce** takes you offline.
 
 If the gap between a window and the edge of the desktop is too narrow for Pip, he slips past that window edge on arrival. The same rule applies when he wraps around your own screen.
 
@@ -117,7 +119,7 @@ When a sprite lists websites, **Open credit link…** lets you choose an address
 
 ## Gravity and screen edges
 
-The defaults are downward gravity and bouncing edges. Connecting to the network temporarily opens the sides. Changing either choice in **Settings** saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Individual character controls last only for the current session.
+The defaults are downward gravity and bouncing edges. Going online opens all four directions and keeps the floor by default. Changing either choice in **Settings** saves it in `%LOCALAPPDATA%\Sprites\settings.json` for the next launch. Individual character controls last only for the current session.
 
 Launch options temporarily override the saved choices. For example, try `--gravity mouse` and change just **Screen edges** in **Settings**. The next session uses your previous gravity and your new edges.
 
@@ -127,7 +129,7 @@ Launch options temporarily override the saved choices. For example, try `--gravi
 | Off | `--gravity off` | A gentle release leaves Pip floating. A flick sends him coasting. |
 | Toward mouse | `--gravity mouse` | Characters swing toward the pointer. Try flicking Pip past it to start an orbit. |
 | Bounce | `--edges bounce` | The outer edges keep characters on screen. |
-| Wrap sides | `--edges wrap-sides` | Walk off the right edge and come back on the left. The floor and ceiling stay solid. |
+| Wrap sides | `--edges wrap-sides` | Walk off either side. Online, you can also throw up or drop through the taskbar. The floor catches ordinary falls. |
 | Wrap all edges | `--edges wrap` | Falling out of the bottom brings Pip back at the top. A window can catch him on the way down. |
 
 Turn **Gravity** off, choose **Wrap all edges** and toss Pip diagonally. He keeps his speed, direction and keyboard focus as he crosses the screen.
@@ -212,7 +214,7 @@ Two examples render GIFs directly from the simulation without opening desktop wi
 - `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and the other previews into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 
-`Stardust.gif` shows a full-speed throw against light and dark backgrounds. In `Visitors.gif`, Peep lands on Pogo and gets a round trip. In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process.
+In `Taskbar.gif`, Pip drops through the taskbar and gets thrown back up. `Stardust.gif` shows a full-speed throw against light and dark backgrounds. In `Visitors.gif`, Peep lands on Pogo and gets a round trip. In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process.
 
 On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture both pages of the hidden Sprites window at three sizes using only the bundled examples.
 

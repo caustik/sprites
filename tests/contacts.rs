@@ -250,25 +250,64 @@ fn animation_alone_can_trigger_a_pickup_in_a_sleeping_scene() {
     assert!(scene.get(id).is_none());
 }
 
-#[test]
-fn one_authored_pixel_of_idle_motion_does_not_shake_an_enlarged_stack() {
-    let base = pack(
-        &["#.", "##", "##"],
+fn bobbing_base(drop: usize, scale: i32, delay: u64) -> Sprite {
+    let mut rows = vec!["#."; drop];
+    rows.extend(["##", "##"]);
+    pack(
+        &rows,
         json!({
-            "SPRITE_STATE_DEFAULT":{"uri":"bob.png","cropW":"1","sizeMultiplier":"3","isChain":"1","frameDelay":"160"},
+            "SPRITE_STATE_DEFAULT":{"uri":"bob.png","cropW":"1","sizeMultiplier":scale.to_string(),"isChain":"1","frameDelay":delay.to_string()},
             "SPRITE_STATE_DEFAULT_0":{"cropX":"0"},
             "SPRITE_STATE_DEFAULT_1":{"cropX":"1"}
         }),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn one_authored_pixel_of_idle_motion_does_not_shake_the_stack() {
     let grain = dot();
-    let mut scene = world();
-    scene.add(&base, (100, 191), None, None);
-    let id = scene.add(&grain, (101, 40), None, None);
-    advance(&mut scene, 0, 1200);
-    for t in (1208..3600).step_by(8) {
-        scene.advance(Duration::from_millis(t));
-        assert_eq!(scene.get(id).unwrap().position(), (101, 190));
+    for scale in [1, 3] {
+        let base = bobbing_base(1, scale, 160);
+        let mut scene = world();
+        let top = 200 - base.dimensions().1 as i32;
+        scene.add(&base, (100, top), None, None);
+        let rider = scene.add(&grain, (100, 40), None, None);
+        advance(&mut scene, 0, 1200);
+        for t in (1208..3600).step_by(8) {
+            scene.advance(Duration::from_millis(t));
+            assert_eq!(scene.get(rider).unwrap().position(), (100, top - 1));
+            assert!(scene.available(rider, Action::Jump));
+        }
+    }
+}
+
+#[test]
+fn a_retreating_idle_frame_releases_the_passenger_to_gravity() {
+    let grain = dot();
+    for scale in [1, 3] {
+        for drop in 2..=4 {
+            let base = bobbing_base(drop, scale, 1000);
+            let mut scene = world();
+            let top = 200 - base.dimensions().1 as i32;
+            scene.add(&base, (100, top), None, None);
+            let rider = scene.add(&grain, (100, 40), None, None);
+            let y = |scene: &Scene| scene.get(rider).unwrap().position().1;
+            let start = top - 1;
+            let end = start + drop as i32 * scale;
+            advance(&mut scene, 0, 992);
+            assert_eq!(y(&scene), start);
+            assert!(scene.available(rider, Action::Jump));
+
+            scene.advance(Duration::from_millis(1000));
+            assert_eq!(y(&scene), start);
+            assert!(!scene.available(rider, Action::Jump));
+            advance(&mut scene, 1008, 1032);
+            assert!(start < y(&scene) && y(&scene) < end);
+            advance(&mut scene, 1040, 1200);
+            assert_eq!(y(&scene), end);
+            assert!(scene.available(rider, Action::Jump));
+        }
     }
 }
 

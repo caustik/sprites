@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::roam::Roam;
 use crate::terrain::{MovingEdge, Point};
-use crate::{Desktop, Facing, Gravity, Player, Sample, ScreenEdges, Sprite, State};
+use crate::{Desktop, Facing, Gravity, Player, Sample, Sprite, State};
 
 const STEP: Duration = Duration::from_millis(8);
 const THROW_WINDOW: Duration = Duration::from_millis(70);
@@ -68,8 +68,31 @@ impl Controls {
     }
 }
 
+/// A pointer-down position and the drag distances in effect at that press.
+#[derive(Clone, Copy)]
+pub struct PointerPress {
+    /// Screen coordinates in physical pixels.
+    pub position: (i32, i32),
+    /// Horizontal and vertical distances that start a drag, in pixels.
+    pub threshold: (u32, u32),
+}
+
+impl PointerPress {
+    /// Moving far enough on either axis starts a drag.
+    pub fn moved(self, (x, y): (i32, i32)) -> bool {
+        x.abs_diff(self.position.0) >= self.threshold.0 || y.abs_diff(self.position.1) >= self.threshold.1
+    }
+}
+
+impl From<(i32, i32)> for PointerPress {
+    fn from(position: (i32, i32)) -> Self {
+        // Scripted input has no window system to supply drag distances.
+        Self { position, threshold: (4, 4) }
+    }
+}
+
 struct Grab {
-    start: Point,
+    press: PointerPress,
     offset: Point,
     moved: bool,
     history: VecDeque<(Duration, Point)>,
@@ -206,7 +229,10 @@ impl Character {
     fn reposition(&mut self, desktop: &Desktop, edges: &[MovingEdge], same_displays: bool, now: Duration) {
         // After a monitor change the pointer and actor can both be relocated.
         // Only motion sampled in the new layout contributes to a throw.
-        if !same_displays && let Some(grab) = &mut self.grab {
+        if let Some(grab) = &mut self.grab {
+            if same_displays {
+                return;
+            }
             grab.history.clear();
         }
         let free = self.physics() && !self.held();
@@ -262,19 +288,20 @@ impl Character {
 
     fn supported(&self, desktop: &Desktop) -> bool {
         self.support.is_some()
-            || (desktop.environment.edges != ScreenEdges::Wrap && self.position.y == desktop.limits(self.position, self.size).bottom)
+            || desktop.on_floor(self.position, self.size)
             || (!self.player.sprite.behavior.ignore_windows && desktop.supports(self.position, self.size))
     }
 
     /// Pick up at the grabbed pixel, without snapping the character to the pointer.
-    pub fn press(&mut self, pointer: (i32, i32), now: Duration) {
-        let start = Point::from(pointer);
+    pub fn press(&mut self, pointer: impl Into<PointerPress>, now: Duration) {
+        let press = pointer.into();
+        let start = Point::from(press.position);
         let offset = Point { x: start.x - self.position.x, y: start.y - self.position.y };
-        self.grab = Some(Grab { start, offset, moved: false, history: VecDeque::from([(now, self.position)]) });
+        self.grab = Some(Grab { press, offset, moved: false, history: VecDeque::from([(now, self.position)]) });
     }
 
     /// Begin a grab at the displayed pixels, which can trail a fast-moving body by one step.
-    pub fn press_displayed(&mut self, pointer: (i32, i32), position: (i32, i32), now: Duration) {
+    pub fn press_displayed(&mut self, pointer: impl Into<PointerPress>, position: (i32, i32), now: Duration) {
         if self.position() != position {
             self.position = Point::from(position);
         }
@@ -284,11 +311,12 @@ impl Character {
     /// Follow the pointer, keeping a small movement threshold for clicks.
     pub fn drag(&mut self, pointer: (i32, i32), desktop: &Desktop, now: Duration) {
         let Some(grab) = &mut self.grab else { return };
-        let cursor = Point::from(pointer);
-        grab.moved |= (cursor.x - grab.start.x).hypot(cursor.y - grab.start.y) >= 4.0;
+        grab.moved |= grab.press.moved(pointer);
         if grab.moved {
+            let cursor = Point::from(pointer);
             let target = Point { x: cursor.x - grab.offset.x, y: cursor.y - grab.offset.y };
-            self.position = desktop.limits(target, self.size).clamp(target);
+            let fixed = self.placement == Placement::Pinned || self.player.sprite.behavior.fixed;
+            self.position = desktop.drag_position(target, self.size, fixed);
         }
         grab.record(now, self.position);
         if grab.moved {
@@ -320,6 +348,7 @@ impl Character {
     /// Losing capture drops the character without interpreting the interruption as a throw.
     pub fn cancel(&mut self, desktop: &Desktop, now: Duration) {
         if self.grab.take().is_some_and(|grab| grab.moved || self.physics()) {
+            self.position = desktop.limits(self.position, self.size).clamp(self.position);
             if let Some(roam) = &mut self.roam {
                 roam.pause(now);
             }
@@ -391,13 +420,17 @@ impl Character {
             State::Stand(side)
         };
         self.select(pose, now);
+        self.schedule_step(desktop, grounded, now);
+    }
+
+    fn schedule_step(&mut self, desktop: &Desktop, grounded: bool, now: Duration) {
         let steering = self.controls.is_some_and(|keys| keys.left != keys.right || keys.up != keys.down);
         let pulled = match self.gravity(desktop) {
             Gravity::On => !grounded,
             Gravity::Off => false,
             Gravity::Mouse => true,
         };
-        self.next_step = (steering || pulled || speed > 0.0 || self.velocity.y != 0.0).then_some(now + STEP);
+        self.next_step = (steering || pulled || self.velocity != Point::default()).then_some(now + STEP);
     }
 
     fn step(&mut self, desktop: &Desktop, time: Duration) {
@@ -436,24 +469,14 @@ impl Character {
         if grounded {
             self.slow_on_ground(desktop);
         }
-        // Keep the current gait through contact resolution. If the support has gone,
-        // the next tick completes the transition to the airborne pose.
-        let supported = on_sprite && self.velocity.y >= 0.0;
-        self.update_pose(desktop, grounded || supported, time);
-    }
-
-    // A walker can run out of momentum halfway through a crossing. Ease it
-    // back onto the nearest display before allowing it to sleep.
-    fn settle_inside(&mut self, desktop: &Desktop, time: Duration) {
-        if self.next_step.is_some() || self.held() || !self.physics() {
-            return;
-        }
-        let at = self.position;
-        let visible = desktop.limits(at, self.size).clamp(at);
-        if at.x != visible.x || at.y != visible.y {
-            self.position.x += (visible.x - at.x).clamp(-2.0, 2.0);
-            self.position.y += (visible.y - at.y).clamp(-2.0, 2.0);
-            self.next_step = Some(time + STEP);
+        let supported = grounded || (on_sprite && self.velocity.y >= 0.0);
+        // Keep the same feet during a passive drop. A wider jump frame can
+        // push a passenger sideways off the edge of its perch.
+        let settling = matches!(self.pose, State::Stand(_)) && self.velocity.x == 0.0 && self.velocity.y >= 0.0;
+        if settling && !flying && gravity != Gravity::Mouse {
+            self.schedule_step(desktop, supported, time);
+        } else {
+            self.update_pose(desktop, supported, time);
         }
     }
 

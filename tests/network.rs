@@ -32,16 +32,16 @@ fn every_edge_and_corner_follows_the_original_ring() {
     let pip = Original::Pip.load().unwrap();
     for count in 1..=8 {
         for index in 0..count {
-            let vertical = if count == 2 { 1 } else { 2 };
+            let up = if count == 2 { 1 } else { 2 };
             for (start, delta, hops) in [
                 ((160, 80), (40, 0), 1),
                 ((102, 80), (-40, 0), -1),
-                ((70, 60), (0, 40), vertical),
-                ((70, 107), (0, -40), -vertical),
-                ((160, 60), (40, 40), 1 + vertical),
-                ((102, 60), (-40, 40), -1 + vertical),
-                ((160, 107), (40, -40), 1 - vertical),
-                ((102, 107), (-40, -40), -1 - vertical),
+                ((70, 60), (0, 40), -up),
+                ((70, 107), (0, -40), up),
+                ((160, 60), (40, 40), 1 - up),
+                ((102, 60), (-40, 40), -1 - up),
+                ((160, 107), (40, -40), 1 + up),
+                ((102, 107), (-40, -40), -1 + up),
             ] {
                 let (mut net, peers) = ring(count);
                 let from = peers[index];
@@ -63,6 +63,187 @@ fn every_edge_and_corner_follows_the_original_ring() {
             }
         }
     }
+}
+
+#[test]
+fn the_online_floor_catches_falls_but_a_taskbar_drop_reaches_the_lower_neighbour() {
+    let (mut net, peers) = ring(5);
+    let window = Window { id: 1, solid: true, bounds: [16, 16, 284, 184] };
+    for &peer in &peers {
+        let scene = net.scene_mut(peer).unwrap();
+        scene.set_gravity(Gravity::On);
+        scene.set_screen_edges(ScreenEdges::WrapSides);
+        scene.relayout(Desktop::from_displays([([0, 0, 300, 248], 200)]).unwrap().with_windows(vec![window]));
+    }
+    let home = peers[0];
+    let id = net.scene_mut(home).unwrap().add(&Original::Pip.load().unwrap(), (120, 32), None, None);
+    for time in (0..=800).step_by(40) {
+        assert!(net.advance(ms(time)).is_empty());
+    }
+    assert_eq!(net.scene(home).unwrap().get(id).unwrap().position(), (120, 167));
+    let (body, desktop) = net.scene_mut(home).unwrap().input(id).unwrap();
+    body.press((138, 183), ms(800));
+    body.drag((138, 212), desktop, ms(840));
+    assert_eq!(body.position(), (120, 196));
+    assert!(net.advance(ms(960)).is_empty());
+    let (body, desktop) = net.scene_mut(home).unwrap().input(id).unwrap();
+    body.release((138, 212), desktop, ms(960));
+    assert_eq!(body.position(), (120, 196));
+    assert!(net.advance(ms(1160)).is_empty());
+    assert!((230..248).contains(&net.scene(home).unwrap().get(id).unwrap().position().1));
+    let trip = net.advance(ms(1200));
+    assert_eq!(trip.len(), 1);
+    let (below, visitor) = trip[0].to;
+    assert_eq!(below, peers[3]);
+    let scene = net.scene(below).unwrap();
+    let (x, y) = scene.get(visitor).unwrap().position();
+    assert_eq!(x, 120);
+    assert!(y < 0 && scene.stardust(visitor).is_some());
+    for time in (1240..=1840).step_by(40) {
+        assert!(net.advance(ms(time)).is_empty());
+    }
+    assert_eq!(net.scene(below).unwrap().get(visitor).unwrap().position(), (120, 167));
+
+    // Throw the same character back up through the floor of the first desktop.
+    let (body, desktop) = net.scene_mut(below).unwrap().input(visitor).unwrap();
+    body.press((138, 183), ms(1840));
+    body.release((138, 26), desktop, ms(1904));
+    let trip = net.advance(ms(1944));
+    assert_eq!(trip.len(), 1);
+    assert_eq!(trip[0].to.0, home);
+    let returned = trip[0].to.1;
+    let y = net.scene(home).unwrap().get(returned).unwrap().position().1;
+    assert!(y > 100);
+    assert!(net.advance(ms(2008)).is_empty());
+    assert!(net.scene(home).unwrap().get(returned).unwrap().position().1 < 167);
+}
+
+#[test]
+fn the_last_pixel_allows_a_solo_drop_but_a_cancel_or_an_offline_grab_does_not() {
+    let pip = Original::Pip.load().unwrap();
+    for (online, cancel) in [(true, false), (true, true), (false, false)] {
+        let mut scene = Scene::new(Desktop::new([[-300, -200, 0, 0]]).unwrap());
+        scene.set_screen_edges(ScreenEdges::WrapSides);
+        scene.advance_local(ms(0), online);
+        let id = scene.add(&pip, (-140, -100), None, None);
+        let (body, desktop) = scene.input(id).unwrap();
+        body.press((-120, -80), ms(0));
+        body.drag((-120, -1), desktop, ms(48));
+        if cancel {
+            body.cancel(desktop, ms(144));
+        } else {
+            body.release((-120, -1), desktop, ms(144));
+        }
+        scene.advance_local(ms(304), online);
+        let y = scene.get(id).unwrap().position().1;
+        if online && !cancel {
+            assert!(y < -200 && scene.stardust(id).is_some());
+        } else {
+            assert_eq!(y, -33);
+            assert!(scene.stardust(id).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_taskbar_and_a_window_top_give_the_same_slow_drag_and_release() {
+    let pip = Original::Pip.load().unwrap();
+    let ledge = 1032;
+    let height = pip.dimensions().1 as i32;
+    let trajectory = |desktop: Desktop, overlap: i32, grab: i32| {
+        let mut scene = Scene::new(desktop);
+        scene.set_screen_edges(ScreenEdges::WrapSides);
+        scene.advance_local(ms(0), true);
+        let id = scene.add(&pip, (120, 960), None, None);
+        let (body, desktop) = scene.input(id).unwrap();
+        body.press((138, 960 + grab), ms(0));
+        let origin = ledge - height + overlap;
+        for y in 964..=origin {
+            body.drag((138, y + grab), desktop, ms((y - 960) as u64 * 2));
+            assert_eq!(body.position(), (120, y));
+        }
+        body.release((138, origin + grab), desktop, ms(320));
+        assert_eq!(body.position(), (120, origin));
+        (320..=464)
+            .step_by(8)
+            .map(|time| {
+                scene.advance_local(ms(time), true);
+                assert!(scene.stardust(id).is_none());
+                scene.get(id).unwrap().position().1
+            })
+            .collect::<Vec<_>>()
+    };
+    for overlap in [-1, 0, 1, 16, 32] {
+        let screen = [0, 0, 3840, 1080];
+        let window = Window { id: 1, solid: true, bounds: [0, ledge, 3840, 1080] };
+        // Put the reference window well above its desktop's floor.
+        let expected = trajectory(Desktop::new([[0, 0, 3840, 1200]]).unwrap().with_windows(vec![window]), overlap, 16);
+        for grab in [2, 16, height - 1] {
+            let actual = trajectory(Desktop::from_displays([(screen, ledge)]).unwrap(), overlap, grab);
+            assert_eq!(actual, expected);
+            let end = *actual.last().unwrap();
+            if overlap <= 0 {
+                assert_eq!(end, ledge - height);
+            } else {
+                assert!(end > ledge - height + overlap);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_walker_can_leave_the_taskbar_and_fall_past_a_higher_ledge_on_arrival() {
+    let mut net = Network::default();
+    let [home, away] = [224, 200].map(|ledge| {
+        let peer = net.join(Desktop::from_displays([([0, 0, 200, 248], ledge)]).unwrap());
+        net.scene_mut(peer).unwrap().set_screen_edges(ScreenEdges::WrapSides);
+        peer
+    });
+    let pip = Original::Pip.load().unwrap();
+    let y = 224 - pip.dimensions().1 as i32;
+    net.scene_mut(home).unwrap().add(&pip, (136, y), None, Some(7));
+    let trip = (0..=3200).step_by(8).find_map(|t| net.advance(ms(t)).pop()).expect("walk off the side without a ledge hop");
+    let (peer, visitor) = trip.to;
+    assert_eq!(peer, away);
+    assert_eq!(net.scene(away).unwrap().get(visitor).unwrap().position().1, y);
+    assert!(net.advance(trip.at + ms(160)).is_empty());
+    assert!(net.scene(away).unwrap().get(visitor).unwrap().position().1 > 200);
+    assert_eq!(net.advance(trip.at + ms(256))[0].to.0, home);
+}
+
+#[test]
+fn a_hovering_flyer_gets_no_artificial_push_from_a_taskbar_drop() {
+    let wisp = Original::Wisp.load().unwrap();
+    let mut scene = Scene::new(Desktop::from_displays([([0, 0, 300, 248], 200)]).unwrap());
+    scene.set_screen_edges(ScreenEdges::WrapSides);
+    scene.advance_local(ms(0), true);
+    let id = scene.add(&wisp, (120, 80), None, None);
+    scene.control(Some((id, Controls::default())));
+    let (body, desktop) = scene.input(id).unwrap();
+    body.press((136, 96), ms(0));
+    body.drag((136, 212), desktop, ms(48));
+    body.release((136, 212), desktop, ms(144));
+    scene.advance_local(ms(344), true);
+    assert_eq!(scene.get(id).unwrap().position(), (120, 196));
+    assert!(scene.stardust(id).is_none());
+}
+
+#[test]
+fn a_stacked_monitor_is_local_in_both_directions() {
+    let mut net = Network::default();
+    let home = net.join(Desktop::new([[0, -240, 300, 0], [0, 0, 300, 240]]).unwrap());
+    let away = join(&mut net, [0, 0, 300, 200]);
+    let scene = net.scene_mut(home).unwrap();
+    scene.set_screen_edges(ScreenEdges::WrapSides);
+    scene.set_gravity(Gravity::Off);
+    let pip = Original::Pip.load().unwrap();
+    let up = flick(scene, &pip, (62, 80), (0, -40), 0);
+    let down = flick(scene, &pip, (192, -80), (0, 40), 0);
+    assert!(net.advance(ms(160)).is_empty());
+    let here = net.scene(home).unwrap();
+    assert!(here.get(up).unwrap().position().1 < -33);
+    assert!(here.get(down).unwrap().position().1 > 0);
+    assert_eq!(net.scene(away).unwrap().frames().count(), 0);
 }
 
 #[test]
