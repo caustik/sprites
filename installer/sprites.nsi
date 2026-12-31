@@ -151,7 +151,7 @@ Function Options
     Pop $0
     ${NSD_CreateCheckbox} 5u 44u 285u 13u "Join the public Sprites network"
     Pop $NetworkBox
-    StrCpy $1 "Anyone online can throw Pip and friends onto your desktop.$\r$\nYour own sprite files stay on this PC."
+    StrCpy $1 "Anyone online can throw Pip, Glint or Wisp onto your desktop.$\r$\nThe app never uploads your sprite files."
     ${If} $Network == "unset"
         ${If} $PreviousVersion == ""
             ${NSD_Check} $NetworkBox

@@ -10,32 +10,7 @@ Created by [Aaron (caustik)](https://github.com/caustik) and released by [APU So
 
 ## First run
 
-Download the `.exe` installer from **Assets** on the latest release.
-
-Run the installer to add Sprites to your Start menu. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Sprites`.
-
-On your first install, **Join the public Sprites network** starts checked. Anyone online can [throw Pip and friends onto your desktop](#connected-desktops). Your own sprite files stay on this PC. Clear the box before clicking **Install** to stay offline. **Start Sprites when I sign in** is a separate option and starts unchecked.
-
-For an update, right-click the tray fox, choose **Exit Sprites**, then run the new installer. Setup shows your saved network choice. If your version never saved one, the box starts unchecked. Your other settings, collections and [File Explorer options](#file-explorer-settings) stay in place. If Windows is using the preview DLL, close Explorer windows showing sprite files. Signing out and back in can release the DLL if it stays loaded.
-
-To remove Sprites, use **Settings → Apps → Installed apps**. Removal clears this copy's startup entry, shortcut and Explorer integrations. Your settings and local sprites stay on disk.
-
-### Running from source
-
-Use stable Rust with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. Run these commands from the repository root.
-
-```console
-cargo build --locked --release
-.\target\release\sprites.exe
-```
-
-Pip arrives on his own. Double-click the fox by the clock to open **Library** and meet the [rest of the cast](#meet-the-cast). Drag a preview onto the desktop. Choose **Exit Sprites** in the sidebar to close everyone at once.
-
-For a [four-character demo](#meet-the-cast), start with `.\target\release\sprites.exe --demo`.
-
-The [example sprites](examples/README.md) are built into `sprites.exe`. For File Explorer settings, keep `sprites-shell.exe` and `sprites_thumbnails.dll` beside it. Building and launching Sprites leaves your file associations alone.
-
-If you copy the default x64 build to another PC, make sure it has the Visual C++ runtime (`VCRUNTIME140.dll`).
+Install the [latest release](https://github.com/caustik/sprites/releases/latest) and run Sprites to meet Pip. Double-click the fox by the clock to open the [Library](#library), then drag a friend onto your desktop.
 
 ## Playing with Pip
 
@@ -80,19 +55,17 @@ Sprites remembers **Auto move**, **Always on top** and **Show shadows**. All thr
 
 ### Connected desktops
 
-In **Settings**, turn on **Join the public network**. Anyone on the network can be your neighbour. The count includes you. Once the sidebar says **2 online**, throw Pip off either side. He can land on the other desktop, and someone there can throw him back. With just one desktop online, he wraps around your own screen.
+When the sidebar shows **2 online** or more, throw Pip off either side of your screen. He can land on someone else's desktop, and they can throw him back. If you're the only one online, he wraps around your screen.
 
 ![Five connected desktops. Pip flies across the middle screen and back while Wisp travels up and down.](docs/Connected.gif)
 
 Throws are one-way. Once Pip leaves, the other desktop decides whether to let him in. A closed edge, a full cast or a dropped connection can cost you a sprite. You can always invite another from the [Library](#library).
 
-Turning off **Join the public network** disconnects you and leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect. Setup remembers the same choice. If you run Sprites directly with no saved choice, it starts offline.
+Going offline leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect.
 
-Only Pip, Glint and Wisp from **Pip & friends** can visit. The public relay at `wss://relay.sprites.apu.software/v2` receives the character's identity and [motion and animation data](src/motion/scene/flight.rs). Files, input and window layouts stay on your computer. If everyone is away, the tray fox stays put.
+Only Pip, Glint and Wisp can visit. Each desktop already has their artwork, so a throw sends just the character's name and [motion and animation data](src/motion/scene/flight.rs). The app never uploads your sprite files.
 
-To use a different server, start Sprites with a [local address](#local-relay) or a [secure WebSocket URL](#hosted-relay). For that session the switch in **Settings** reads **Local relay** or **Hosted relay**. Disconnecting and rejoining uses the same server. Using `--relay` leaves your public network preference alone.
-
-Connecting temporarily opens the sides if you normally use **Bounce**. Going offline restores your previous edges. An edge setting you choose yourself sticks. Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline. Launching with `--edges bounce` skips the automatic public connection for that session only.
+Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline.
 
 If the gap between a window and the edge of the desktop is too narrow for Pip, he slips past that window edge on arrival. The same rule applies when he wraps around your own screen.
 
@@ -153,13 +126,13 @@ Launch options temporarily override the saved choices. For example, try `--gravi
 | Wrap sides | `--edges wrap-sides` | Walk off the right edge and come back on the left. The floor and ceiling stay solid. |
 | Wrap all edges | `--edges wrap` | Falling out of the bottom brings Pip back at the top. A window can catch him on the way down. |
 
-Try `.\target\release\sprites.exe --demo --gravity off --edges wrap` and toss a fox diagonally. A sprite keeps its speed, direction and keyboard focus as it crosses. Wrapping follows connected displays where the sprite fits.
+Turn **Gravity** off, choose **Wrap all edges** and toss Pip diagonally. He keeps his speed, direction and keyboard focus as he crosses the screen.
 
 Mouse gravity pauses roaming on affected characters. Sprites with `disableSpriteCollide` ignore the pull. Pinned characters, previews and grabbed sprites stay under your control.
 
 ## Meet the cast
 
-The demo brings two foxes, a star named Glint and a flying Wisp. Drag a fox over the star, then release to collect it. Glint turns into a [rising heart](examples/wish.spi). To replay the original encounter, start a fresh session with `--demo --gravity on --edges bounce`.
+Drag Glint, the little star, out of the [Library](#library). Drop Pip on Glint to turn the star into a [rising heart](examples/wish.spi).
 
 Open **Library** to meet [16 more friends](examples/friends/README.md). Try dropping Pip onto Moss, the tortoise. When Moss walks away, Pip falls right off. Double-click a character to see their farewell.
 
@@ -177,13 +150,13 @@ The [sprite file guide](examples/README.md) shows which files travel together an
 
 Run Sprites again while Pip is on the desktop to add another fox. You can also pass one or more local `.spr` or `.spi` paths. Each character gets its own window and joins the existing scene, so characters from separate launches can land on each other and collect items.
 
-The first launch sets gravity, screen edges and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals. `--demo` adds the four demo characters.
+The first launch sets gravity, screen edges and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals.
 
-Relative paths use the launching process's working directory. If a sprite fails to load or the group would exceed your sprite limit, the launch fails and adds nobody. The demo needs four free places. Closing the last character or effect ends the session.
+Relative paths use the launching process's working directory. If a sprite fails to load or the group would exceed your sprite limit, the launch fails and adds nobody.
 
 ## File Explorer settings
 
-Setup keeps the [three build outputs](#running-from-source) together. Right-click the tray fox, choose **Settings…**, then click **Configure…** next to **File Explorer**. Opening the panel leaves your settings alone. Each checkbox takes effect immediately for your Windows account.
+Right-click the tray fox, choose **Settings…**, then click **Configure…** next to **File Explorer**. Each checkbox takes effect immediately for your Windows account.
 
 - **Offer Sprites in Open with** adds Sprites to the choices for `.spr` and `.spi` files. You decide which app opens them by default.
 - **Show thumbnails** displays a pose from the file in larger views.
@@ -210,7 +183,22 @@ Run `.\sprites-shell.exe open-with uninstall` to remove this copy's Open With en
 
 ## Development
 
-Use `cargo run` for a quick desktop session or `cargo run -- --demo` for the cast. These commands build just the app. Use the [full build](#running-from-source) for Explorer integration.
+### Running from source
+
+Use stable Rust with the MSVC toolchain, the Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the repository root to start Sprites.
+
+For the full build with File Explorer integration, run these commands from the repository root.
+
+```console
+cargo build --locked --release
+.\target\release\sprites.exe
+```
+
+The [example sprites](examples/README.md) are built into `sprites.exe`. For File Explorer settings, keep `sprites-shell.exe` and `sprites_thumbnails.dll` beside it. Building and launching Sprites leaves your file associations alone.
+
+If you copy the default x64 build to another PC, make sure it has the Visual C++ runtime (`VCRUNTIME140.dll`).
+
+### Engine and examples
 
 The [`sprites-engine` package](engine/Cargo.toml) builds the portable [`sprites` library](src/lib.rs) shared by the app, relay and Explorer. A `Sprite` shares immutable artwork with its players. Each `Player` samples it on a monotonic timeline. A sampled frame keeps its pixels alive even after its character leaves the scene. A `Character` advances motion in fixed steps and selects the pose. A `Scene` keeps a group on one clock and resolves their contacts before presenting frames. Its sample contains premultiplied RGBA pixels and the time until the next animation or motion update.
 
@@ -233,6 +221,8 @@ Use `cargo test --release --test scene a_full_cast -- --nocapture` for the 1,024
 With the same setting, `cargo test --release --test lifecycle repeated_loads -- --nocapture` reloads Pip 4,096 times in one scene. Each cycle dismisses five copies and checks that Sprites releases their artwork and the hearts they leave behind.
 
 ### Local relay
+
+The public network uses `wss://relay.sprites.apu.software/v2`. Use `--relay` with a local address or a [hosted relay](#hosted-relay) to switch servers for one session. Reconnecting uses the same server. Your saved network preference stays unchanged.
 
 To connect two Windows sessions, start the relay once from the repository root.
 
