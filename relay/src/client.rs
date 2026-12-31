@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use sprites::{Original, Scene, ScreenEdges, Sprite};
+use sprites::{Fingerprint, Flight, Original, Scene, ScreenEdges, Sprite};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -15,9 +15,10 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_native_tls::{TlsConnector, native_tls};
 use tokio_tungstenite::client_async_with_config;
-use tokio_tungstenite::tungstenite::http::uri::Authority;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, uri::Authority};
 
-use super::{Heartbeat, PATH, Reply, Request, TIMEOUT, limits, read, send};
+use super::{Heartbeat, LIBRARY, PATH, Reply, Request, TIMEOUT, limits, read, send};
 
 /// Live status for a desktop using a background connection.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -90,6 +91,7 @@ impl Endpoint {
 }
 
 struct Link {
+    library: bool,
     requests: mpsc::Sender<Request>,
     replies: mpsc::Receiver<Reply>,
     task: JoinHandle<()>,
@@ -98,7 +100,10 @@ struct Link {
 
 impl Link {
     async fn join(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, url: String, wake: Option<Wake>) -> Result<Self> {
-        let (mut socket, _) = client_async_with_config(url, stream, Some(limits())).await?;
+        let mut request = url.into_client_request()?;
+        request.headers_mut().insert(LIBRARY, HeaderValue::from_static("1"));
+        let (mut socket, response) = client_async_with_config(request, stream, Some(limits())).await?;
+        let library = response.headers().get(LIBRARY).is_some_and(|value| value == "1");
         ensure!(matches!(read(&mut socket).await?, Reply::Joined), "expected a welcome");
 
         let (requests, mut transmit) = mpsc::channel(64);
@@ -123,7 +128,7 @@ impl Link {
                 }
             }
         });
-        Ok(Self { requests, replies, task, online: None })
+        Ok(Self { library, requests, replies, task, online: None })
     }
 
     fn queue(&self, request: Request) -> Result<()> {
@@ -258,12 +263,17 @@ impl Client {
             self.scene.advance(now);
             return 0;
         };
-        self.scene.send_flights(now, |flight| link.requests.try_send(Request::Throw(flight)).is_ok())
+        self.scene.send_flights(now, |flight| (link.library || flight.legacy()) && link.requests.try_send(Request::Throw(flight)).is_ok())
     }
 
     /// Apply available messages without blocking and count the newly arrived characters.
     pub fn poll(&mut self) -> Result<usize> {
-        let result = self.drain();
+        self.poll_with(|_, _| {})
+    }
+
+    /// Let a desktop queue a local library lookup when a visitor isn't already loaded.
+    pub fn poll_with(&mut self, mut lookup: impl FnMut(Fingerprint, Flight)) -> Result<usize> {
+        let result = self.drain(&mut lookup);
         if result.is_err() {
             if self.worker.is_some() && self.link.is_some() {
                 self.link = None;
@@ -274,7 +284,7 @@ impl Client {
         result
     }
 
-    fn drain(&mut self) -> Result<usize> {
+    fn drain(&mut self, lookup: &mut impl FnMut(Fingerprint, Flight)) -> Result<usize> {
         if self.link.is_none() {
             let Some(worker) = &mut self.worker else { return Ok(0) };
             let link = match worker.ready.try_recv() {
@@ -286,7 +296,7 @@ impl Client {
         }
         let mut arrivals = 0;
         while let Ok(reply) = self.link.as_mut().unwrap().replies.try_recv() {
-            arrivals += self.handle(reply)?;
+            arrivals += self.handle(reply, lookup)?;
         }
         ensure!(!self.link.as_ref().unwrap().replies.is_closed(), "relay disconnected");
         Ok(arrivals)
@@ -309,21 +319,32 @@ impl Client {
             if matches!(reply, Reply::Synced) {
                 return Ok(arrivals);
             }
-            arrivals += self.handle(reply)?;
+            arrivals += self.handle(reply, &mut |_, _| {})?;
         }
     }
 
-    fn handle(&mut self, reply: Reply) -> Result<usize> {
+    fn handle(&mut self, reply: Reply, lookup: &mut impl FnMut(Fingerprint, Flight)) -> Result<usize> {
         match reply {
             Reply::Joined => bail!("duplicate welcome"),
             Reply::Online { count } => self.link.as_mut().unwrap().online = Some(count),
             Reply::Synced => {}
             Reply::Arrival(flight) => {
-                let art = match self.cast.entry(flight.original()) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(flight.original().load()?),
-                };
-                return Ok(usize::from(self.scene.arrive(flight, art).is_some()));
+                if !self.scene.can_add(1) {
+                    return Ok(0);
+                }
+                if let Some(original) = flight.original() {
+                    let art = match self.cast.entry(original) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(original.load()?),
+                    };
+                    return Ok(usize::from(self.scene.arrive(flight, art).is_some()));
+                }
+                if let Some(hash) = flight.fingerprint() {
+                    if let Some(art) = self.scene.find_sprite(hash) {
+                        return Ok(usize::from(self.scene.arrive(flight, &art).is_some()));
+                    }
+                    lookup(hash, flight);
+                }
             }
         }
         Ok(0)

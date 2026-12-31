@@ -55,6 +55,10 @@ mod file {
     impl Preferences {
         #[cfg(windows)]
         pub(crate) fn local_path() -> Option<PathBuf> {
+            // An unattended launch test must never read or update a real library.
+            if cfg!(test) {
+                return None;
+            }
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|dir| dir.is_absolute()).map(|dir| dir.join("Sprites/settings.json"))
         }
 
@@ -79,7 +83,7 @@ mod file {
             Ok(prefs.online())
         }
 
-        pub(crate) fn load(path: Option<PathBuf>, scene: &mut Scene, overrides: &[Setting]) -> Self {
+        pub(crate) fn open(path: Option<PathBuf>) -> Self {
             let saved = path
                 .as_deref()
                 .map(Self::read)
@@ -89,6 +93,12 @@ mod file {
                     None
                 })
                 .unwrap_or_default();
+            Self { path, saved }
+        }
+
+        pub(crate) fn load(path: Option<PathBuf>, scene: &mut Scene, overrides: &[Setting]) -> Self {
+            let prefs = Self::open(path);
+            let saved = &prefs.saved;
             let choices = saved.iter().filter_map(|(key, value)| Setting::parse(key, value.as_str()?));
             for choice in choices.chain(overrides.iter().copied()) {
                 choice.apply(scene);
@@ -101,7 +111,7 @@ mod file {
             {
                 scene.set_sprite_limit(limit as usize);
             }
-            Self { path, saved }
+            prefs
         }
 
         pub(crate) fn change(&mut self, scene: &mut Scene, choice: Setting) -> Result<()> {

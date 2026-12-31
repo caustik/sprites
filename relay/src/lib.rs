@@ -23,6 +23,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const PATH: &str = "/v2";
+// Negotiated once during the existing upgrade. No inventory or per-throw handshake.
+const LIBRARY: &str = "sprites-library";
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 type Socket<S = TcpStream> = WebSocketStream<S>;

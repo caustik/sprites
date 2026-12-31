@@ -217,12 +217,12 @@ mod tests {
     #[test]
     fn remove_type_counts_separate_builtin_invitations_and_excludes_local_lookalikes() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let first = scene.add(&Pack::Pip.load().unwrap(), (10, 50), None, None);
+        let first = scene.add(&Pack::PIP.load().unwrap(), (10, 50), None, None);
         let local = scene.add(&Sprite::load("examples/pip.spr").unwrap(), (80, 50), None, None);
         let menu = Menu::new(&scene, first).unwrap();
         assert_eq!(menu.flags(Command::Info(first)) & MF_GRAYED, 0);
         assert_ne!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
-        scene.add(&Pack::Pip.load().unwrap(), (150, 50), None, None);
+        scene.add(&Pack::PIP.load().unwrap(), (150, 50), None, None);
         let menu = Menu::new(&scene, first).unwrap();
         assert_eq!(menu.flags(Command::RemoveType(first)) & MF_GRAYED, 0);
         assert_eq!(scene.count_type(first), 2);
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn the_character_menu_only_offers_actions_on_this_sprite_or_its_type() {
         let mut scene = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
-        let id = scene.add(&Pack::Pip.load().unwrap(), (20, 100), None, Some(7));
+        let id = scene.add(&Pack::PIP.load().unwrap(), (20, 100), None, Some(7));
         for enabled in [false, true] {
             scene.set_auto_move(enabled);
             let menu = Menu::new(&scene, id).unwrap();

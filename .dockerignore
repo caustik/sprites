@@ -13,3 +13,5 @@
 !examples/wish.spi
 !examples/pip.png
 !examples/lights.png
+!examples/friends/*.spr
+!examples/friends/*.png

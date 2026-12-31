@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(Cast::load(&selection.packs).unwrap().sprites.len(), 2);
         browser.add_folders(&mut library, selection.folders).unwrap();
         assert_eq!(library.collections().len(), 3);
-        assert_eq!(library.collections()[0].wait_for_index().entries[1].pack, Pack::Pip);
+        assert_eq!(library.collections()[0].wait_for_index().entries[1].pack, Pack::PIP);
         assert_eq!(library.collections()[1].wait_for_index().entries.len(), 1);
         assert!(library.collections()[2].wait_for_index().entries.is_empty());
         let mut scene = Scene::new(Desktop::new([[0, 0, 320, 200]]).unwrap());

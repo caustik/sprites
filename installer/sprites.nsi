@@ -134,8 +134,8 @@ Function Options
         Abort
     ${EndIf}
     ${If} $PreviousVersion == ""
-        StrCpy $2 "Meet Pip"
-        StrCpy $1 "Drop Pip onto a title bar and slide the window out from under him. He'll land on the next one."
+        StrCpy $2 "Meet the sprites"
+        StrCpy $1 "A random sprite will drop in. Try setting it on a title bar and sliding the window away."
     ${Else}
         StrCpy $2 "Update Sprites"
         StrCpy $1 "Close Sprites before continuing. Your collections, preferences and File Explorer choices stay in place."
@@ -151,7 +151,7 @@ Function Options
     Pop $0
     ${NSD_CreateCheckbox} 5u 44u 285u 13u "Join the public Sprites network"
     Pop $NetworkBox
-    StrCpy $1 "Anyone online can throw Pip, Glint or Wisp onto your desktop.$\r$\nThe app never uploads your sprite files."
+    StrCpy $1 "Anyone online can throw a sprite onto your desktop.$\r$\nThe app never uploads your sprite files."
     ${If} $Network == "unset"
         ${If} $PreviousVersion == ""
             ${NSD_Check} $NetworkBox

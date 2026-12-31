@@ -9,6 +9,7 @@ mod shape;
 mod sheet;
 mod terrain;
 
+pub use legacy::Original;
 pub use motion::{Action, Character, Controls, Crossing, Flight, Id, Network, Peer, Scene};
 pub use terrain::{Desktop, Gravity, ScreenEdges, Window};
 
@@ -129,27 +130,8 @@ struct Spawn {
 #[derive(Clone)]
 pub struct Sprite(Arc<Pack>);
 
-/// Characters included with every copy of Sprites.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Original {
-    /// The fox.
-    Pip,
-    /// The collectible star.
-    Glint,
-    /// The flying light.
-    Wisp,
-}
-
-impl Original {
-    /// The name shown in Sprite info.
-    pub fn filename(self) -> &'static str {
-        match self {
-            Self::Pip => "Pip.spr",
-            Self::Glint => "Glint.spr",
-            Self::Wisp => "Wisp.spr",
-        }
-    }
-}
+/// A local sprite's definition and referenced files, independent of the installation path.
+pub type Fingerprint = [u8; 32];
 
 /// Identity of a definition, independent of its artwork or the collection used to open it.
 #[derive(Debug, PartialEq, Eq)]
@@ -176,6 +158,7 @@ struct Pack {
     keep_previous: HashSet<State>,
     badge: Option<Box<str>>,
     source: Option<Source>,
+    fingerprint: Option<Fingerprint>,
     collection: Option<Arc<str>>,
     credits: Vec<Credit>,
     behavior: Behavior,
@@ -187,6 +170,11 @@ impl Sprite {
     /// Definition used to load this sprite. Unnamed in-memory packs have no source.
     pub fn source(&self) -> Option<&Source> {
         self.0.source.as_ref()
+    }
+
+    /// Only a directly loaded local pack has a fingerprint. Spawned effects stay local.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        self.0.fingerprint
     }
 
     /// Collection label at invitation time, including for spawned children.

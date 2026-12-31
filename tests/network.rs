@@ -114,6 +114,21 @@ fn leave_and_rejoin_during_a_throw_preserves_the_cast_and_clock() {
 }
 
 #[test]
+fn custom_travel_uses_only_the_local_copy_in_the_destination_scene() {
+    let path = std::path::Path::new("examples/wisp.spr");
+    let (mut net, p) = ring(2);
+    let a = Sprite::load_from_collection(path, "East").unwrap();
+    let b = Sprite::load_from_collection(path, "West").unwrap();
+    net.scene_mut(p[1]).unwrap().add(&b, (100, 15), None, None);
+    flick(net.scene_mut(p[0]).unwrap(), &a, (160, 80), (40, 0), 0);
+    let crossings = net.advance(ms(200));
+    assert_eq!(crossings.len(), 1);
+    let (peer, id) = crossings[0].to;
+    assert_eq!(peer, p[1]);
+    assert_eq!(net.scene(peer).unwrap().get(id).unwrap().sprite().collection(), Some("West"));
+}
+
+#[test]
 fn matching_names_cannot_turn_local_packs_into_visitors() {
     let disk = Sprite::load("examples/pip.spr").unwrap();
     let named =

@@ -1,6 +1,6 @@
 # Pip & friends
 
-Double-click the tray fox to open **Library**. Drag a character onto a title bar or click **+** to invite one. These companions stay on your desktop when they cross a screen edge. Pip, Glint and Wisp can still travel between connected desktops.
+Double-click the tray fox to open **Library**. Drag a character onto a title bar or click **+** to invite one. Throw any of them off the edge of your screen to visit a [connected desktop](../../README.md#connected-desktops).
 
 Each name below links to a playable definition. Keep its PNG sheet in the same folder. Read the [pack guide](../README.md) to make a character of your own.
 

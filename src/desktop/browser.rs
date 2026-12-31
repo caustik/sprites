@@ -1402,7 +1402,7 @@ mod tests {
             name: format!("Guest {entry}"),
             source: "Guests".into(),
             pick: Pick::Named { collection: 1, entry },
-            pack: Pack::Pip,
+            pack: Pack::PIP,
         });
         let resize = |width, height| unsafe {
             let dpi = GetDpiForWindow(browser.hwnd) as i32;

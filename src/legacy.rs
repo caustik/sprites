@@ -1,6 +1,6 @@
 //! Translate the string-valued .spr/.spi format at load time. No JSON reaches playback.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -8,11 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::sheet::{self, Transform};
 use crate::terrain::Rect;
-use crate::{Behavior, Clip, Credit, Frame, Original, Pack, Shape, Source, Spawn, Sprite, State};
+use crate::{Behavior, Clip, Credit, Frame, Pack, Shape, Source, Spawn, Sprite, State};
 
 const DEFAULT: &str = "SPRITE_STATE_DEFAULT";
 const MAX_FRAMES: usize = 4096;
@@ -32,23 +34,80 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-impl Original {
-    /// Load this character and its bundled artwork without opening any files.
-    pub fn load(self) -> Result<Sprite> {
-        let definition: &[u8] = match self {
-            Self::Pip => include_bytes!("../examples/pip.spr"),
-            Self::Glint => include_bytes!("../examples/glint.spr"),
-            Self::Wisp => include_bytes!("../examples/wisp.spr"),
-        };
-        Sprite::with_assets(Source::Original(self), definition, |uri| {
-            Ok(match uri {
-                "pip.png" => include_bytes!("../examples/pip.png").to_vec(),
-                "lights.png" => include_bytes!("../examples/lights.png").to_vec(),
-                "wish.spi" => include_bytes!("../examples/wish.spi").to_vec(),
-                _ => anyhow::bail!("unknown built-in asset {uri}"),
-            })
-        })
-    }
+// The library, startup picker and network all use this catalog. The first
+// three packs share sheets and effects. Each friend brings its own sheet.
+macro_rules! friends {
+    ($($id:ident => $name:literal),+ $(,)?) => {
+        /// Characters shipped with Sprites.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum Original {
+            /// The collectible star.
+            Glint,
+            /// The fox.
+            Pip,
+            /// The flying light.
+            Wisp,
+            $(#[doc = $name] #[serde(rename = $name)] $id,)+
+        }
+
+        impl Original {
+            /// Display order in Pip & friends.
+            pub const ALL: &[Self] = &[Self::Glint, Self::Pip, Self::Wisp, $(Self::$id,)+];
+
+            /// The name shown in Sprite info.
+            pub fn filename(self) -> &'static str {
+                match self {
+                    Self::Glint => "Glint.spr",
+                    Self::Pip => "Pip.spr",
+                    Self::Wisp => "Wisp.spr",
+                    $(Self::$id => concat!($name, ".spr"),)+
+                }
+            }
+
+            /// Stable name shared across desktops, independent of library order.
+            pub fn name(self) -> &'static str {
+                self.filename().strip_suffix(".spr").unwrap()
+            }
+
+            /// Load this character and its artwork without opening any files.
+            pub fn load(self) -> Result<Sprite> {
+                let definition: &[u8] = match self {
+                    Self::Glint => include_bytes!("../examples/glint.spr"),
+                    Self::Pip => include_bytes!("../examples/pip.spr"),
+                    Self::Wisp => include_bytes!("../examples/wisp.spr"),
+                    $(Self::$id => include_bytes!(concat!("../examples/friends/", $name, ".spr")),)+
+                };
+                Sprite::with_assets(Source::Original(self), definition, |uri| {
+                    Ok(match uri {
+                        "pip.png" => include_bytes!("../examples/pip.png").to_vec(),
+                        "lights.png" => include_bytes!("../examples/lights.png").to_vec(),
+                        "wish.spi" => include_bytes!("../examples/wish.spi").to_vec(),
+                        $(concat!($name, ".png") => include_bytes!(concat!("../examples/friends/", $name, ".png")).to_vec(),)+
+                        _ => anyhow::bail!("unknown built-in asset {uri}"),
+                    })
+                })
+            }
+        }
+    };
+}
+
+friends! {
+    Moss => "Moss",
+    Soot => "Soot",
+    Bumble => "Bumble",
+    Rivet => "Rivet",
+    Pogo => "Pogo",
+    Puddle => "Puddle",
+    Tumble => "Tumble",
+    Peep => "Peep",
+    Fig => "Fig",
+    Wick => "Wick",
+    Ember => "Ember",
+    Luna => "Luna",
+    SirButton => "Sir Button",
+    Orbit => "Orbit",
+    Reel => "Reel",
+    Biscuit => "Biscuit",
 }
 
 impl Sprite {
@@ -76,14 +135,28 @@ impl Sprite {
         let definition = read_file(path, Self::MAX_DEFINITION_BYTES)?;
         let file = path.canonicalize()?;
         let directory = file.parent().context("missing pack directory")?;
-        Self::decode(&definition, Some(Source::File(file.clone())), collection, |uri, limit| {
+        // Hash the bytes we decode, once per relative reference. Sorting makes
+        // identity independent of load order, the host directory and local labels.
+        let mut assets = BTreeMap::new();
+        let mut sprite = Self::decode(&definition, Some(Source::File(file.clone())), collection, |uri, limit| {
             let asset = directory.join(uri);
             check(&asset)?;
             let asset = asset.canonicalize()?;
             ensure!(asset.starts_with(directory), "asset outside the pack");
-            Ok((read_file(&asset, limit)?, Some(Source::File(asset))))
+            let bytes = read_file(&asset, limit)?;
+            assets.insert(uri.to_owned(), Sha256::digest(&bytes));
+            Ok((bytes, Some(Source::File(asset))))
         })
-        .with_context(|| format!("loading {}", path.display()))
+        .with_context(|| format!("loading {}", path.display()))?;
+        let mut hash = Sha256::new();
+        hash.update(Sha256::digest(&definition));
+        for (uri, digest) in assets {
+            hash.update((uri.len() as u64).to_le_bytes());
+            hash.update(uri);
+            hash.update(digest);
+        }
+        Arc::get_mut(&mut sprite.0).unwrap().fingerprint = Some(hash.finalize().into());
+        Ok(sprite)
     }
 
     /// Read sheets and child definitions relative to the root pack, decoding shared sheets once.
@@ -209,6 +282,7 @@ impl<F: FnMut(&str, usize) -> Result<Asset>> Loader<F> {
             keep_previous,
             badge,
             source,
+            fingerprint: None,
             collection,
             credits,
             behavior,

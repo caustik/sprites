@@ -29,9 +29,22 @@ impl Node {
     fn send(&mut self, id: Id, offset: Point, target: &mut Node) -> Option<Crossing> {
         let home = &mut self.scene;
         let i = home.index(id).unwrap();
+        let away = &mut target.scene;
+        let body = &mut home.members[i].body;
+        if let Some(hash) = body.player.sprite.fingerprint {
+            // The single-clock simulation has only the sprites in each scene.
+            // Rebind to the destination's copy so local paths and credits stay local.
+            let Some(local) = away.find_sprite(hash) else {
+                home.enter(i, offset);
+                return None;
+            };
+            let mut player = local.play(body.pose);
+            player.phase = body.player.elapsed(home.tick);
+            player.started = home.tick;
+            body.player = player;
+        }
         let mut visitor = home.members.remove(i);
         home.dirty = true;
-        let away = &mut target.scene;
         let passage = home.desktop.passage(visitor.before, visitor.body.size, offset);
         let at = away.desktop.arrival(passage, visitor.body.size).filter(|_| away.can_add(target.incoming.len() + 1))?;
         let shift = Point { x: at.x - visitor.before.x, y: at.y - visitor.before.y };
@@ -87,7 +100,7 @@ impl Network {
         self.peers.iter_mut().find(|node| node.peer == peer).map(|node| &mut node.scene)
     }
 
-    /// Advance every desktop to a monotonic time. Local packs wrap at home. Each destination decides which visitors to admit.
+    /// Advance every desktop to a monotonic time. A custom pack needs a matching copy in the receiving scene.
     pub fn advance(&mut self, now: Duration) -> Vec<Crossing> {
         self.now = now;
         self.tick = self.tick.max(now.saturating_sub(STEP * 32));
@@ -102,7 +115,8 @@ impl Network {
                 scene.tick = self.tick;
                 scene.step(|member, offset| {
                     let target = destination(index, count, Passage::direction(offset));
-                    if target == index || !matches!(member.body.player.sprite.source, Some(Source::Original(_))) {
+                    let pack = &member.body.player.sprite;
+                    if target == index || (pack.fingerprint.is_none() && !matches!(pack.source, Some(Source::Original(_)))) {
                         return false;
                     }
                     pending.push((index, target, member.id, offset));

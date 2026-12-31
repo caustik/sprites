@@ -67,9 +67,9 @@ impl Settings {
         if self.relay.is_some() {
             "This relay only applies to this session."
         } else if compact {
-            "Anyone online can send you Pip, Glint or Wisp."
+            "Anyone online can send you a sprite."
         } else {
-            "Anyone online can throw Pip, Glint or Wisp onto your desktop."
+            "Anyone online can throw a sprite onto your desktop."
         }
     }
 
@@ -221,7 +221,7 @@ mod tests {
     fn live_controls_follow_the_scene_even_at_capacity() {
         let library = Library::default();
         let mut client = Client::new(sprites::Scene::new(sprites::Desktop::new([[0, 0, 640, 480]]).unwrap()));
-        client.scene.add(&Pack::Pip.load().unwrap(), (10, 100), None, None);
+        client.scene.add(&Pack::PIP.load().unwrap(), (10, 100), None, None);
         let browser = Browser::new(&library, Settings::default(), |_, _| Ok(())).unwrap();
         let activate = |id| browser.action(id, &library).unwrap();
         for (auto_move, top, shadows, limit, gravity, edges) in [

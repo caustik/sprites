@@ -1,8 +1,9 @@
 //! The built-in cast and each local folder have independent indexes and shuffle rounds.
 
-use crate::{FRIENDS, Pack};
+use crate::Pack;
 use anyhow::{Context, Result, ensure};
-use sprites::Sprite;
+use sprites::{Fingerprint, Original, Sprite};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,19 +13,20 @@ use std::thread;
 pub(crate) struct Entry {
     pub name: String,
     pub pack: Pack,
+    fingerprint: Option<Fingerprint>,
 }
 
 impl Entry {
     // Validate one pack at a time, including spawn dependencies. Release the
     // artwork immediately and let the normal arrival loader open the chosen pack.
     fn read(path: &Path) -> Result<Self, &'static str> {
-        Sprite::load(path).map_err(|error| match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+        let sprite = Sprite::load(path).map_err(|error| match error.downcast_ref::<io::Error>().map(io::Error::kind) {
             Some(io::ErrorKind::NotFound) => "missing file",
             Some(io::ErrorKind::PermissionDenied) => "access denied",
             _ => "invalid sprite",
         })?;
         let name = path.file_stem().ok_or("missing name")?.to_string_lossy().into_owned();
-        Ok(Self { name, pack: Pack::File(path.to_owned()) })
+        Ok(Self { name, pack: Pack::File(path.to_owned()), fingerprint: sprite.fingerprint() })
     }
 }
 
@@ -54,21 +56,15 @@ fn accessible(metadata: &fs::Metadata) -> bool {
 }
 
 impl Index {
-    fn read(root: &Path, cancelled: impl Fn() -> bool) -> Result<Self> {
+    // Startup needs candidates before the background scan has decoded every sheet.
+    fn files(root: &Path, cancelled: &impl Fn() -> bool, mut skip: impl FnMut(&Path, &str)) -> Result<Vec<PathBuf>> {
         #[cfg(windows)]
         let metadata = sprites_windows::inspect(&std::path::absolute(root)?)?;
         #[cfg(not(windows))]
         let metadata = root.symlink_metadata()?;
         ensure!(metadata.is_dir() && accessible(&metadata), "Choose a local folder without a link or junction");
-        // Resolve aliases on the scanner thread, after validating the folder. Keep the user's path for labels and settings.
-        let canonical_root = root.canonicalize().ok();
         let mut folders = vec![root.to_owned()];
-        let mut entries = Vec::new();
-        let mut skipped = Vec::new();
-        let mut skip = |path: &Path, reason: &str| {
-            let relative = path.strip_prefix(root).unwrap_or(path);
-            skipped.push(format!("{}  ({reason})", relative.display()));
-        };
+        let mut paths = Vec::new();
         while let Some(folder) = folders.pop() {
             ensure!(!cancelled(), "Collection scan cancelled");
             let contents = match fs::read_dir(&folder) {
@@ -96,11 +92,27 @@ impl Index {
                 if metadata.is_dir() {
                     folders.push(path);
                 } else if metadata.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("spr")) {
-                    match Entry::read(&path) {
-                        Ok(entry) => entries.push(entry),
-                        Err(reason) => skip(&path, reason),
-                    }
+                    paths.push(path);
                 }
+            }
+        }
+        Ok(paths)
+    }
+
+    fn read(root: &Path, cancelled: impl Fn() -> bool) -> Result<Self> {
+        let mut skipped = Vec::new();
+        let mut skip = |path: &Path, reason: &str| {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            skipped.push(format!("{}  ({reason})", relative.display()));
+        };
+        let paths = Self::files(root, &cancelled, &mut skip)?;
+        let canonical_root = root.canonicalize().ok();
+        let mut entries = Vec::new();
+        for path in paths {
+            ensure!(!cancelled(), "Collection scan cancelled");
+            match Entry::read(&path) {
+                Ok(entry) => entries.push(entry),
+                Err(reason) => skip(&path, reason),
             }
         }
         skipped.sort();
@@ -135,10 +147,9 @@ pub(crate) struct Collection {
 
 impl Collection {
     fn originals() -> Self {
-        let entries = [("Glint", Pack::Glint), ("Pip", Pack::Pip), ("Wisp", Pack::Wisp)]
-            .into_iter()
-            .chain(FRIENDS.iter().enumerate().map(|(id, friend)| (friend.name, Pack::Friend(id))))
-            .map(|(name, pack)| Entry { name: name.into(), pack })
+        let entries = Original::ALL
+            .iter()
+            .map(|&original| Entry { name: original.name().into(), pack: Pack::Original(original), fingerprint: None })
             .collect();
         let index = OnceLock::from(Ok(Index { canonical_root: None, entries, skipped: Vec::new() }));
         Self { folder: None, index: Arc::new(index), shuffle: Shuffle::default() }
@@ -195,16 +206,58 @@ pub(crate) struct Library {
     collections: Vec<Collection>,
     scanner: Option<Worker<PathBuf, Result<Index>>>,
     rotation: Shuffle,
+    opened: HashMap<Fingerprint, PathBuf>,
 }
 
 impl Default for Library {
     fn default() -> Self {
-        Self { collections: vec![Collection::originals()], scanner: None, rotation: Shuffle::default() }
+        Self { collections: vec![Collection::originals()], scanner: None, rotation: Shuffle::default(), opened: HashMap::new() }
     }
 }
 
 impl Library {
     pub(crate) const ORIGINALS: &str = "Pip & friends";
+
+    // Like Surprise me, give each collection equal odds. Decode only until
+    // one candidate works. Empty, missing and damaged folders can't block startup.
+    pub(crate) fn startup<'a>(folders: impl Iterator<Item = &'a Path>, rng: &mut fastrand::Rng) -> Result<Sprite> {
+        let mut choices: Vec<_> = folders.map(Some).chain([None]).collect();
+        rng.shuffle(&mut choices);
+        for folder in choices {
+            let Some(root) = folder else { break };
+            if let Ok(mut paths) = Index::files(root, &|| false, |_, _| {}) {
+                rng.shuffle(&mut paths);
+                let label = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy();
+                if let Some(sprite) = paths.into_iter().find_map(|path| Sprite::load_from_collection(&path, &label).ok()) {
+                    return Ok(sprite);
+                }
+            }
+        }
+        rng.choice(Original::ALL).unwrap().load()
+    }
+
+    // Files invited directly can come back during this session. A collection
+    // invitation instead follows the current index, including Refresh and Forget.
+    pub(crate) fn remember(&mut self, sprites: &[Sprite]) {
+        for sprite in sprites {
+            if sprite.collection().is_none()
+                && let (Some(hash), Some(sprites::Source::File(path))) = (sprite.fingerprint(), sprite.source())
+            {
+                self.opened.insert(hash, path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn visitor(&self, hash: Fingerprint) -> Option<&Path> {
+        for group in &self.collections {
+            if let Some(entry) = group.entries().iter().find(|entry| entry.fingerprint == Some(hash))
+                && let Pack::File(path) = &entry.pack
+            {
+                return Some(path);
+            }
+        }
+        self.opened.get(&hash).map(PathBuf::as_path)
+    }
 
     pub(crate) fn label(&self, folder: Option<&Path>) -> String {
         let Some(folder) = folder else { return Self::ORIGINALS.into() };
@@ -347,6 +400,81 @@ mod tests {
     }
 
     #[test]
+    fn startup_includes_saved_folders_before_their_indexes_are_ready() {
+        let home = tempfile::tempdir().unwrap();
+        let good = home.path().join("Classic");
+        let missing = home.path().join("Gone");
+        let broken = home.path().join("Broken");
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("Invalid.spr"), b"{").unwrap();
+        pack(&broken.join("Effect.spi"));
+        pack(&good.join("Forest/Owl.spr"));
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut originals = HashSet::new();
+        let mut visitors = 0;
+        for _ in 0..64 {
+            let sprite = Library::startup([missing.as_path(), &broken, &good].into_iter(), &mut rng).unwrap();
+            match sprite.source().unwrap() {
+                sprites::Source::Original(o) => {
+                    originals.insert(*o);
+                }
+                sprites::Source::File(path) => {
+                    assert!(path.ends_with("Forest/Owl.spr"));
+                    assert_eq!(sprite.collection(), Some("Classic"));
+                    visitors += 1;
+                }
+                _ => panic!("unexpected startup effect"),
+            }
+        }
+        assert!(originals.len() > 1 && visitors > 0);
+    }
+
+    #[test]
+    fn custom_matches_follow_folder_refresh_forget_and_direct_opens() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("Owl.spr");
+        pack(&file);
+        let other = Sprite::load("examples/wisp.spr").unwrap();
+        let hash = other.fingerprint().unwrap();
+        let mut library = Library::default();
+        assert_eq!(library.visitor(hash), None);
+        let id = library.add(home.path().to_owned()).unwrap();
+        library.collections[id].wait_for_index();
+        assert_eq!(library.visitor(hash), Some(file.as_path()));
+        let selected = library.select(Pick::SurpriseFrom(id)).unwrap().load().unwrap();
+        library.remember(&[selected]);
+        let sheet = home.path().join("lights.png");
+        let mut image = image::open(&sheet).unwrap().into_rgba8();
+        image.get_pixel_mut(0, 0)[0] ^= 1;
+        image.save(&sheet).unwrap();
+        let changed = Sprite::load(&file).unwrap();
+        let changed_hash = changed.fingerprint().unwrap();
+        assert_ne!(hash, changed_hash);
+        library.refresh(id).unwrap();
+        library.collections[id].wait_for_index();
+        assert_eq!(library.visitor(hash), None);
+        assert_eq!(library.visitor(changed_hash), Some(file.as_path()));
+        library.forget(id);
+        assert_eq!(library.visitor(changed_hash), None);
+        library.remember(&[changed]);
+        assert_eq!(library.visitor(changed_hash), Some(file.canonicalize().unwrap().as_path()));
+    }
+
+    #[test]
+    fn a_custom_match_includes_spawned_definitions() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["glint.spr", "lights.png", "wish.spi"] {
+            fs::copy(Path::new("examples").join(name), home.path().join(name)).unwrap();
+        }
+        let file = home.path().join("glint.spr");
+        let hash = Sprite::load(&file).unwrap().fingerprint().unwrap();
+        let child = home.path().join("wish.spi");
+        let revised = fs::read_to_string(&child).unwrap().replace("heart", "changed");
+        fs::write(child, revised).unwrap();
+        assert_ne!(Sprite::load(file).unwrap().fingerprint(), Some(hash));
+    }
+
+    #[test]
     fn nested_packs_sort_by_name_and_keep_their_own_paths_and_dependencies() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -463,7 +591,7 @@ mod tests {
             pack(&west.join(format!("Fox {i}.spr")));
         }
         let pip = Pick::Named { collection: 0, entry: 1 };
-        assert_eq!(library.select(pip).unwrap(), Pack::Pip);
+        assert_eq!(library.select(pip).unwrap(), Pack::PIP);
         library.add(east.clone()).unwrap();
         library.add(east.with_file_name("classic")).unwrap();
         library.add(west.clone()).unwrap();
@@ -510,7 +638,7 @@ mod tests {
         library.forget(0);
         library.refresh(1).unwrap();
         assert_eq!(library.collections[1].wait_for_index().entries.len(), large_count);
-        assert_eq!(library.select(pip).unwrap(), Pack::Pip);
+        assert_eq!(library.select(pip).unwrap(), Pack::PIP);
         assert!(east.exists());
         let selected = library.select(Pick::Named { collection: 1, entry: 0 }).unwrap();
         library.forget(1);

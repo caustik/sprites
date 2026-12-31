@@ -27,7 +27,7 @@ const HELP: &str = "\
 sprites [--demo] [--no-roam] [--state POSE] [--duration-ms N] [--relay ADDRESS]
         [--gravity on|off|mouse] [--edges bounce|wrap-sides|wrap] [FILE.spr | FILE.spi]...
 
-With no paths, show Pip. --demo adds a star to collect, a second fox and a flying wisp.
+With no paths, invite a random sprite from the library. --demo adds a star to collect, a second fox and a flying wisp.
 Launching again adds to the running scene. Only the first launch sets the time limit,
 gravity and screen edges. --state and --no-roam apply to the new arrivals.
 Click a sprite to control it with the arrows or WASD. Hold Up to lift, press Space to jump,
@@ -66,48 +66,9 @@ struct Cast {
     origin: Option<(i32, i32)>,
 }
 
-// New companions use ordinary local packs. Only Original identities go on the wire.
-struct Friend {
-    name: &'static str,
-    definition: &'static [u8],
-    sheet: &'static [u8],
-}
-
-macro_rules! friend {
-    ($name:literal) => {
-        Friend {
-            name: $name,
-            definition: include_bytes!(concat!("../examples/friends/", $name, ".spr")),
-            sheet: include_bytes!(concat!("../examples/friends/", $name, ".png")),
-        }
-    };
-}
-
-const FRIENDS: &[Friend] = &[
-    friend!("Moss"),
-    friend!("Soot"),
-    friend!("Bumble"),
-    friend!("Rivet"),
-    friend!("Pogo"),
-    friend!("Puddle"),
-    friend!("Tumble"),
-    friend!("Peep"),
-    friend!("Fig"),
-    friend!("Wick"),
-    friend!("Ember"),
-    friend!("Luna"),
-    friend!("Sir Button"),
-    friend!("Orbit"),
-    friend!("Reel"),
-    friend!("Biscuit"),
-];
-
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Pack {
-    Pip,
-    Glint,
-    Wisp,
-    Friend(usize),
+    Original(Original),
     File(PathBuf),
     Collected(PathBuf, String),
 }
@@ -116,14 +77,20 @@ impl Open {
     fn load(self) -> Result<Cast> {
         ensure!(!self.demo || self.paths.is_empty(), "use --demo without sprite files");
         let pose = self.pose.as_deref().map(str::parse).transpose()?;
-        let packs = if self.demo {
-            vec![Pack::Pip, Pack::Glint, Pack::Pip, Pack::Wisp]
+        let mut cast = if self.demo {
+            Cast::load(&[Original::Pip, Original::Glint, Original::Pip, Original::Wisp].map(Pack::Original))?
         } else if self.paths.is_empty() {
-            vec![Pack::Pip]
+            #[cfg(windows)]
+            let sprite = {
+                let prefs = settings::Preferences::open(settings::Preferences::local_path());
+                collection::Library::startup(prefs.folders(), &mut fastrand::Rng::new())?
+            };
+            #[cfg(not(windows))]
+            let sprite = fastrand::choice(Original::ALL).unwrap().load()?;
+            Cast::new(vec![sprite])
         } else {
-            self.paths.into_iter().map(Pack::File).collect()
+            Cast::load(&self.paths.into_iter().map(Pack::File).collect::<Vec<_>>())?
         };
-        let mut cast = Cast::load(&packs)?;
         cast.pose = pose;
         if self.no_roam {
             cast.seed = None;
@@ -135,18 +102,12 @@ impl Open {
 }
 
 impl Pack {
+    #[cfg(test)]
+    const PIP: Self = Self::Original(Original::Pip);
+
     fn load(&self) -> Result<Sprite> {
         match self {
-            Self::Pip => Original::Pip.load(),
-            Self::Glint => Original::Glint.load(),
-            Self::Wisp => Original::Wisp.load(),
-            Self::Friend(index) => {
-                let friend = &FRIENDS[*index];
-                Sprite::embedded(&format!("{}.spr", friend.name), friend.definition, |uri| {
-                    ensure!(uri.strip_suffix(".png") == Some(friend.name), "unknown artwork {uri}");
-                    Ok(friend.sheet.to_vec())
-                })
-            }
+            Self::Original(original) => original.load(),
             Self::File(path) => Sprite::load(path),
             Self::Collected(path, label) => Sprite::load_from_collection(path, label),
         }
@@ -154,6 +115,10 @@ impl Pack {
 }
 
 impl Cast {
+    fn new(sprites: Vec<Sprite>) -> Self {
+        Self { sprites, pose: None, seed: Some(std::process::id().into()), origin: None }
+    }
+
     fn load(packs: &[Pack]) -> Result<Self> {
         ensure!(packs.len() <= Scene::MAX_CHARACTERS, "too many sprites in one launch");
         let mut loaded = HashMap::new();
@@ -165,7 +130,7 @@ impl Cast {
             };
             sprites.push(sprite.clone());
         }
-        Ok(Self { sprites, pose: None, seed: Some(std::process::id().into()), origin: None })
+        Ok(Self::new(sprites))
     }
 }
 
@@ -251,6 +216,10 @@ mod tests {
     use super::*;
     use sprites::Facing;
 
+    fn friends() -> impl Iterator<Item = Original> {
+        Original::ALL.iter().copied().filter(|o| !matches!(o, Original::Pip | Original::Glint | Original::Wisp))
+    }
+
     #[test]
     fn bundled_friends_match_their_local_packs_and_have_distinct_portraits() {
         use std::collections::HashSet;
@@ -262,18 +231,18 @@ mod tests {
             .filter(|path| path.extension().is_some_and(|ext| ext == "spr"))
             .collect();
         let mut portraits = HashSet::new();
-        for (id, friend) in FRIENDS.iter().enumerate() {
-            let path = folder.join(format!("{}.spr", friend.name));
-            assert!(files.remove(&path), "{}", friend.name);
-            let embedded = Pack::Friend(id).load().unwrap();
+        for friend in friends() {
+            let path = folder.join(friend.filename());
+            assert!(files.remove(&path), "{}", friend.name());
+            let embedded = friend.load().unwrap();
             let local = Sprite::load(path).unwrap();
             assert_eq!(embedded.credits(), local.credits());
             assert!(!embedded.credits().is_empty());
             let preview = embedded.preview();
             let first = preview.sample(Duration::ZERO);
-            assert!(portraits.insert(first.image.clone()), "{}", friend.name);
+            assert!(portraits.insert(first.image.clone()), "{}", friend.name());
             assert_eq!(first.image, local.preview().sample(Duration::ZERO).image);
-            assert_ne!(first.image, preview.sample(first.remaining.unwrap()).image, "{}", friend.name);
+            assert_ne!(first.image, preview.sample(first.remaining.unwrap()).image, "{}", friend.name());
         }
         assert!(files.is_empty(), "unlisted packs: {files:?}");
     }
@@ -283,8 +252,8 @@ mod tests {
         use sprites::{Controls, Desktop, Window};
 
         let ledge = Window { id: 1, bounds: [50, 200, 1950, 400], solid: true };
-        let friends = FRIENDS.iter().enumerate().map(|(i, friend)| (friend.name, Pack::Friend(i)));
-        for (name, pack) in std::iter::once(("Pip", Pack::Pip)).chain(friends) {
+        for pack in std::iter::once(Original::Pip).chain(friends()) {
+            let name = pack.name();
             let sprite = pack.load().unwrap();
             let mut scene = Scene::new(Desktop::new([[0, 0, 2000, 480]]).unwrap().with_windows(vec![ledge]));
             let y = ledge.bounds[1] - sprite.dimensions().1 as i32;
@@ -307,11 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn friends_take_keyboard_control_wrap_locally_and_play_their_farewells() {
+    fn offline_friends_take_keyboard_control_wrap_and_play_their_farewells() {
         use sprites::{Controls, Desktop, ScreenEdges};
 
-        for (index, friend) in FRIENDS.iter().enumerate() {
-            let sprite = Pack::Friend(index).load().unwrap();
+        for friend in friends() {
+            let sprite = friend.load().unwrap();
             let mut scene = Scene::new(Desktop::new([[0, 0, 320, 240]]).unwrap());
             scene.set_screen_edges(ScreenEdges::WrapSides);
             let start = 319 - sprite.dimensions().0 as i32;
@@ -322,8 +291,8 @@ mod tests {
             let mut now = Duration::ZERO;
             while scene.get(id).unwrap().position().0 >= 0 {
                 now += Duration::from_millis(16);
-                assert!(now < Duration::from_secs(2), "{}", friend.name);
-                scene.send_flights(now, |_| panic!("{} left the device", friend.name));
+                assert!(now < Duration::from_secs(2), "{}", friend.name());
+                scene.advance(now);
             }
             let body = scene.get(id).unwrap();
             assert!(matches!(body.pose(), State::Walk(_) | State::Run(_) | State::Fly(_)));

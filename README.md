@@ -10,7 +10,7 @@ Created by [Aaron (caustik)](https://github.com/caustik) and released by [APU So
 
 ## First run
 
-Install the [latest release](https://github.com/caustik/sprites/releases/latest) and run Sprites to meet Pip. Double-click the fox by the clock to open the [Library](#library), then drag a friend onto your desktop.
+Install the [latest release](https://github.com/caustik/sprites/releases/latest) and run Sprites. A random character from your [Library](#library) will drop in. Double-click the fox by the clock to pick another.
 
 ## Playing with Pip
 
@@ -63,7 +63,7 @@ Throws are one-way. Once Pip leaves, the other desktop decides whether to let hi
 
 Going offline leaves visitors where they landed. If your connection drops, Sprites keeps playing locally and tries to reconnect.
 
-Only Pip, Glint and Wisp can visit. Each desktop already has their artwork, so a throw sends just the character's name and [motion and animation data](src/motion/scene/flight.rs). The app never uploads your sprite files.
+You can throw anyone in **Pip & friends**. Custom sprites can travel too if you both have the same files. Each desktop uses its own artwork.
 
 Choose **Wrap all edges** to throw up or down too. Choosing **Bounce** takes you offline.
 
@@ -75,7 +75,7 @@ If the gap between a window and the edge of the desktop is too narrow for Pip, h
 
 Click a card to invite that character, or drag the animated preview out of the library and let go where you want them to appear. Try releasing Pip just above the title bar. He can land on either page of the Sprites window and fall when you slide it out from under him. To cancel a drag, press **Escape** or release inside the library.
 
-The library stays open so you can invite a few more. All 19 characters in **Pip & friends** stay available even if you move or remove every local folder.
+The library stays open so you can invite a few more. Everyone in **Pip & friends** stays available even if you move or remove every local folder.
 
 Drag local files or folders from Explorer anywhere onto the library. A folder becomes a remembered collection. Dropping it again selects the same collection. A group of `.spr` and `.spi` files opens together on the desktop without adding their parent folders. You can mix folders and files in one drop. This works without installing the thumbnail provider.
 
@@ -148,7 +148,7 @@ The [sprite file guide](examples/README.md) shows which files travel together an
 .\target\release\sprites.exe examples\wish.spi
 ```
 
-Run Sprites again while Pip is on the desktop to add another fox. You can also pass one or more local `.spr` or `.spi` paths. Each character gets its own window and joins the existing scene, so characters from separate launches can land on each other and collect items.
+Run Sprites again to invite another random character, including from folders you've added. You can also pass one or more local `.spr` or `.spi` paths. Each character gets its own window and joins the existing scene, so characters from separate launches can land on each other and collect items.
 
 The first launch sets gravity, screen edges and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals.
 
@@ -208,7 +208,7 @@ Two examples render GIFs directly from the simulation without opening desktop wi
 - `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and nine other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 
-In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process. Only the built-in characters loaded with `Original::load` can visit another scene.
+In `Network.gif`, Pip flies through the city from one desktop to another and Wisp takes the vertical route. The [five-desktop example](examples/showcase/network.rs) connects five scenes with `Network` and prints each crossing. Everything runs in one process.
 
 On Windows, set `SPRITES_LIBRARY_PREVIEW` to an absolute, empty output directory and run `cargo test --release --bin sprites library_previews` to capture both pages of the hidden Sprites window at three sizes using only the bundled examples.
 
@@ -267,6 +267,8 @@ On [shutdown](https://devcenter.heroku.com/articles/dyno-shutdown-behavior), the
 
 The relay has no fixed desktop count or connection rate. Capacity depends on the host and the workload. Each handshake has five seconds to finish. Every 15 seconds each end checks that the other still responds. A missed reply closes the connection at the next check. An empty desktop can stay connected.
 
+A [throw](src/motion/scene/flight.rs) identifies a bundled sprite by name and a custom sprite by a fingerprint of its definition, artwork and child sprites. The receiver looks for a match in its library and among sprites opened this session. The folder and main file can have different names. Without a match, the visitor disappears.
+
 Each desktop can send a burst of 16 throws. It regains four throws per second. Its neighbours share a separate allowance of 16 arrivals that refills at eight per second. The relay drops excess throws.
 
 Run `cargo test --locked --release -p sprites-relay` for the [socket tests](relay/src/tests.rs), including secure connections, one-way throws, reconnects and shutdowns. Set `SPRITES_SOAK=1` for that invocation to exercise a ring of 1,024 loopback WebSockets. A separate routing test creates one million in-memory members sharing a single output channel and checks neighbour selection after departures.
@@ -280,7 +282,7 @@ cargo build --locked --release -p sprites-relay
 cargo run --locked --release -p sprites-relay --example connected -- --realtime <output.gif>
 ```
 
-The [recorder](examples/showcase/connected.rs) starts a relay on an available loopback port and launches five client processes. Each runs its own clock and keeps simulating while a throw is in flight. The recorder collects the panels, checks all eight crossings and stops the processes it started. Only Pip, Glint and Wisp travel. Each desktop uses its own artwork.
+The [recorder](examples/showcase/connected.rs) starts a relay on an available loopback port and launches five client processes. Each runs its own clock and keeps simulating while a throw is in flight. The recorder collects the panels, checks all eight crossings and stops the processes it started. Each desktop uses its own artwork.
 
 In real time the recorder adds 25 ms of delay to each outgoing relay message. **Live relay** shows how long the last handoff took, from departure until the receiving desktop adds the visitor to its scene. Both timestamps come from the recording computer. A coloured segment lights up for each completed crossing. Omit `--realtime` to use a shared clock and reproduce the [five-desktop animation](docs/Connected.gif). Its frames match `Network.gif` from the single-process showcase.
 

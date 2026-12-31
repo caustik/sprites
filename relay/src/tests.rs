@@ -174,7 +174,7 @@ async fn excess_throws_are_dropped_and_the_next_one_passes_after_refill() {
     let mut b = relay.raw().await;
     let flight = flight();
     for _ in 0..17 {
-        send(&mut a, &Request::Throw(flight)).await.unwrap();
+        send(&mut a, &Request::Throw(flight.clone())).await.unwrap();
     }
     send(&mut a, &Request::Sync).await.unwrap();
     assert!(matches!(read(&mut a).await.unwrap(), Reply::Synced));
@@ -297,7 +297,7 @@ async fn a_flight_needs_no_receiver_reply_and_is_never_replayed() {
     let mut c = relay.join().await;
     let id = throw(&mut a);
     let Reply::Arrival(flight) = timeout(TIMEOUT, read(&mut b)).await.unwrap().unwrap() else { panic!() };
-    assert_eq!(flight.original(), Original::Pip);
+    assert_eq!(flight.original(), Some(Original::Pip));
     drop(b);
     assert_eq!(a.sync().await.unwrap(), 0);
     assert!(a.scene.get(id).is_none());
@@ -616,14 +616,134 @@ async fn only_the_receiver_decides_whether_to_admit_an_arrival() {
 }
 
 #[tokio::test]
-async fn local_files_never_generate_a_message() {
+async fn every_bundled_character_crosses_both_ways() {
+    for &original in Original::ALL {
+        let relay = Relay::start().await;
+        let mut a = relay.join().await;
+        let mut b = relay.join().await;
+        let art = original.load().unwrap();
+        for left in [false, true] {
+            let (sender, receiver) = if left { (&mut b, &mut a) } else { (&mut a, &mut b) };
+            let id = launch(&mut sender.scene, &art, left, Duration::ZERO);
+            // The whole canvas must clear the left edge, including wide characters.
+            assert_eq!(sender.advance(Duration::from_millis(240)), 1, "{original:?}, left={left}");
+            assert!(sender.scene.get(id).is_none());
+            assert_eq!(sender.sync().await.unwrap(), 0);
+            assert_eq!(receiver.sync().await.unwrap(), 1, "{original:?}");
+            let (visitor, (x, _), _) = receiver.scene.frames().next().unwrap();
+            assert_eq!(receiver.scene.get(visitor).unwrap().sprite().source(), art.source());
+            assert_eq!(x < 0, !left, "{original:?}");
+            receiver.scene.remove(visitor);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_matching_local_pack_uses_the_receivers_copy() {
     let relay = Relay::start().await;
     let mut a = relay.join().await;
-    let local = Sprite::load("../examples/pip.spr").unwrap();
-    let id = launch(&mut a.scene, &local, false, Duration::ZERO);
-    assert_eq!(a.advance(STEP), 0);
-    assert!(a.scene.get(id).is_some());
+    let mut b = relay.join().await;
+    let file = std::path::Path::new("../examples/friends/Sir Button.spr");
+    let local = Sprite::load_from_collection(file, "Sender").unwrap();
+    let other = Sprite::load_from_collection(file, "Receiver").unwrap();
+    b.scene.add(&other, (130, 15), None, None);
+    launch(&mut a.scene, &local, false, Duration::ZERO);
+    assert_eq!(a.advance(STEP), 1);
     assert_eq!(a.sync().await.unwrap(), 0);
+    assert_eq!(b.sync().await.unwrap(), 1);
+    assert_eq!(b.scene.frames().count(), 2);
+    for (id, _, _) in b.scene.frames() {
+        assert_eq!(b.scene.get(id).unwrap().sprite().collection(), Some("Receiver"));
+    }
+}
+
+#[tokio::test]
+async fn a_custom_throw_discloses_only_a_fingerprint_and_motion() {
+    let relay = Relay::start().await;
+    let mut a = relay.join().await;
+    let mut b = relay.join().await;
+    let local = Sprite::load("../examples/friends/Sir Button.spr").unwrap();
+    launch(&mut a.scene, &local, false, Duration::ZERO);
+    assert_eq!(a.advance(STEP), 1);
+    let incoming = timeout(TIMEOUT, async {
+        loop {
+            let mut pending = None;
+            b.poll_with(|hash, flight| {
+                assert_eq!(Some(hash), local.fingerprint());
+                pending = Some(flight);
+            })
+            .unwrap();
+            if let Some(flight) = pending {
+                break flight;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let wire = serde_json::to_string(&incoming).unwrap();
+    assert!(!wire.contains("Sir Button") && !wire.contains("examples") && !wire.contains(".spr"));
+    assert!(wire.len() < 512);
+    assert!(incoming.original().is_none());
+    assert!(b.scene.arrive(incoming.clone(), &Original::SirButton.load().unwrap()).is_none());
+    assert!(b.scene.arrive(incoming, &Sprite::load("../examples/pip.spr").unwrap()).is_none());
+    assert_eq!(b.sync().await.unwrap(), 0);
+    assert_eq!(b.scene.frames().count(), 0);
+}
+
+#[tokio::test]
+async fn an_older_relay_keeps_new_characters_at_home() {
+    let (mut client, mut server) = mock_relay().await;
+    let id = launch(&mut client.scene, &Original::Moss.load().unwrap(), false, Duration::ZERO);
+    assert_eq!(client.advance(STEP), 0);
+    assert!(client.scene.get(id).is_some());
+    client.scene = scene();
+    throw(&mut client);
+    let Request::Throw(flight) = read(&mut server).await.unwrap() else { panic!() };
+    assert_eq!(serde_json::to_value(flight).unwrap()["original"], "Pip");
+}
+
+#[tokio::test]
+async fn a_legacy_neighbour_receives_only_the_original_three_without_leaving_the_ring() {
+    let relay = Relay::start().await;
+    let mut a = relay.join().await;
+    let mut old = relay.raw().await;
+    for original in [Original::Tumble, Original::Pip, Original::Glint, Original::Wisp] {
+        a.scene = scene();
+        launch(&mut a.scene, &original.load().unwrap(), false, Duration::ZERO);
+        assert_eq!(a.advance(STEP), 1);
+    }
+    assert_eq!(a.sync().await.unwrap(), 0);
+    send(&mut old, &Request::Sync).await.unwrap();
+    for name in ["Pip", "Glint", "Wisp"] {
+        let reply: serde_json::Value = read(&mut old).await.unwrap();
+        assert_eq!(reply["Arrival"]["original"], name);
+    }
+    assert!(matches!(read(&mut old).await.unwrap(), Reply::Synced));
+    send(&mut old, &Request::Throw(flight())).await.unwrap();
+    send(&mut old, &Request::Sync).await.unwrap();
+    assert!(matches!(read(&mut old).await.unwrap(), Reply::Synced));
+    assert_eq!(a.sync().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn future_names_cross_the_relay_and_unknown_arrivals_do_not_break_the_link() {
+    let relay = Relay::start().await;
+    let mut a = relay.forwarded(PATH, &[(LIBRARY, "1")]).await.unwrap();
+    assert!(matches!(read(&mut a).await.unwrap(), Reply::Joined));
+    let mut future = serde_json::to_value(Request::Throw(flight())).unwrap();
+    future["Throw"]["original"] = "New Friend".into();
+    // Alone, the ring routes back to the same socket. Observe the name intact.
+    send(&mut a, &future).await.unwrap();
+    let reply: serde_json::Value = timeout(TIMEOUT, read(&mut a)).await.unwrap().unwrap();
+    assert_eq!(reply["Arrival"]["original"], "New Friend");
+    let mut b = relay.join().await;
+    send(&mut a, &future).await.unwrap();
+    send(&mut a, &Request::Throw(flight())).await.unwrap();
+    send(&mut a, &Request::Sync).await.unwrap();
+    assert!(matches!(read(&mut a).await.unwrap(), Reply::Synced));
+    assert_eq!(b.sync().await.unwrap(), 1);
+    assert_eq!(b.scene.frames().count(), 1);
 }
 
 #[tokio::test]
@@ -658,7 +778,7 @@ const HTTPS: (&str, &str) = ("x-forwarded-proto", "https");
 // Stand in for the router on loopback. Its disposable certificate is trusted
 // only by the two clients in this test. No system certificate store is changed.
 #[tokio::test]
-async fn secure_desktops_check_the_certificate_and_hostname_before_exchanging_pip() {
+async fn secure_desktops_check_the_certificate_and_hostname_before_exchanging_tumble() {
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::{ServerConfig, crypto::ring, pki_types::PrivatePkcs8KeyDer};
 
@@ -709,7 +829,8 @@ async fn secure_desktops_check_the_certificate_and_hostname_before_exchanging_pi
     endpoint.trust_test_certificate(&certificate);
     a.connect_to(&endpoint).await.unwrap();
     b.connect_to(&endpoint).await.unwrap();
-    let id = throw(&mut a);
+    let id = launch(&mut a.scene, &Original::Tumble.load().unwrap(), false, Duration::ZERO);
+    assert_eq!(a.advance(STEP), 1);
     assert!(a.scene.get(id).is_none());
     assert_eq!(a.sync().await.unwrap(), 0);
     assert_eq!(b.sync().await.unwrap(), 1);

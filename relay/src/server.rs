@@ -12,14 +12,15 @@ use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
 use tokio_tungstenite::tungstenite::handshake::machine::TryParse;
 use tokio_tungstenite::tungstenite::handshake::server::{Request as Upgrade, Response, create_response, write_response};
-use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::Role;
 
-use super::{Budget, Heartbeat, PATH, Reply, Request, Socket, TIMEOUT, limits, send};
+use super::{Budget, Heartbeat, LIBRARY, PATH, Reply, Request, Socket, TIMEOUT, limits, send};
 
 const BURST: u32 = 16;
 
 struct Peer {
+    library: bool,
     outgoing: Budget,
     incoming: Budget,
     out: mpsc::Sender<Reply>,
@@ -35,9 +36,9 @@ struct Ring {
 }
 
 impl Ring {
-    fn join(&mut self, out: mpsc::Sender<Reply>) -> (u64, watch::Receiver<usize>) {
+    fn join(&mut self, out: mpsc::Sender<Reply>, library: bool) -> (u64, watch::Receiver<usize>) {
         self.serial += 1;
-        self.peers.insert(self.serial, Peer { outgoing: Budget::default(), incoming: Budget::default(), out });
+        self.peers.insert(self.serial, Peer { library, outgoing: Budget::default(), incoming: Budget::default(), out });
         self.membership_changed = true;
         (self.serial, self.online.subscribe())
     }
@@ -75,6 +76,7 @@ impl Ring {
         match message {
             Request::Watch => *watching = true,
             Request::Throw(flight) => {
+                ensure!(peer.library || flight.legacy(), "unsupported character");
                 let offset = flight.offset(count).context("invalid throw")?;
                 if !peer.outgoing.take(Duration::from_millis(250), BURST) {
                     return Ok(());
@@ -83,7 +85,10 @@ impl Ring {
                 // can also lead back to the sender in a small ring.
                 let target = self.neighbour(id, offset).context("missing neighbour")?;
                 // All neighbours share the receiving desktop's allowance.
-                if self.peers.get_mut(&target).is_some_and(|p| p.incoming.take(Duration::from_millis(125), BURST)) {
+                if let Some(peer) = self.peers.get_mut(&target)
+                    && (peer.library || flight.legacy())
+                    && peer.incoming.take(Duration::from_millis(125), BURST)
+                {
                     self.queue(target, Reply::Arrival(flight));
                 }
             }
@@ -110,7 +115,10 @@ impl Mode {
             StatusCode::OK
         } else if !allowed || request.uri() != PATH || headers.contains_key("origin") {
             StatusCode::FORBIDDEN
-        } else if let Ok(upgrade) = create_response(request) {
+        } else if let Ok(mut upgrade) = create_response(request) {
+            if headers.get(LIBRARY).is_some_and(|value| value == "1") {
+                upgrade.headers_mut().insert(LIBRARY, HeaderValue::from_static("1"));
+            }
             return upgrade;
         } else {
             StatusCode::BAD_REQUEST
@@ -119,7 +127,7 @@ impl Mode {
     }
 
     // Serve one HTTP request. Only a successful WebSocket upgrade joins the ring.
-    async fn accept(self, mut stream: TcpStream) -> Result<Option<Socket>> {
+    async fn accept(self, mut stream: TcpStream) -> Result<Option<(Socket, bool)>> {
         let mut reader = BufReader::new((&mut stream).take(16 * 1024));
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {
@@ -134,19 +142,19 @@ impl Mode {
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             return Ok(None);
         }
-        Ok(Some(Socket::from_raw_socket(stream, Role::Server, Some(limits())).await))
+        Ok(Some((Socket::from_raw_socket(stream, Role::Server, Some(limits())).await, response.headers().contains_key(LIBRARY))))
     }
 }
 
 async fn session(stream: TcpStream, ring: Arc<Mutex<Ring>>, mode: Mode) -> Result<()> {
     stream.set_nodelay(true)?;
-    let Some(mut socket) = timeout(TIMEOUT, mode.accept(stream)).await?? else { return Ok(()) };
+    let Some((mut socket, library)) = timeout(TIMEOUT, mode.accept(stream)).await?? else { return Ok(()) };
     let (out, mut messages) = mpsc::channel(64);
     out.try_send(Reply::Joined)?;
     let (id, mut online) = {
         let mut ring = ring.lock().await;
         ensure!(!ring.stopping, "relay stopping");
-        ring.join(out)
+        ring.join(out, library)
     };
     let mut watching = false;
     let mut heartbeat = Heartbeat::default();
@@ -246,7 +254,7 @@ mod tests {
         let count = if std::env::var_os("SPRITES_SOAK").is_some() { 1_000_000 } else { 20 };
         let mut ring = Ring::default();
         let (out, _receiver) = mpsc::channel(1);
-        let mut order: Vec<_> = (0..count).map(|_| ring.join(out.clone()).0).collect();
+        let mut order: Vec<_> = (0..count).map(|_| ring.join(out.clone(), true).0).collect();
         for index in [count - 1, count / 2, 0] {
             ring.leave(order.remove(index));
         }

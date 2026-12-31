@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use sprites::Scene;
+use sprites::{Flight, Scene, Sprite};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -123,6 +123,7 @@ impl Drop for Startup {
 pub(super) enum Request {
     Open(Vec<Pack>),
     Place(Pack, (i32, i32)),
+    Visit(PathBuf, Flight),
 }
 
 impl Request {
@@ -130,14 +131,20 @@ impl Request {
         match self {
             Self::Open(packs) => packs,
             Self::Place(pack, _) => std::slice::from_ref(pack),
+            Self::Visit(..) => &[],
         }
     }
 
     fn load(self) -> Pending {
-        let result = Cast::load(self.packs());
         match self {
-            Self::Open(_) => Pending::Open(result),
-            Self::Place(_, origin) => Pending::Open(result.map(|cast| Cast { origin: Some(origin), ..cast })),
+            Self::Open(packs) => Pending::Open(Cast::load(&packs)),
+            Self::Place(pack, origin) => Pending::Open(Cast::load(&[pack]).map(|cast| Cast { origin: Some(origin), ..cast })),
+            Self::Visit(path, flight) => {
+                // Only a locally selected file can be reopened. A stale library entry
+                // must not follow a new junction or pop up a dialog on network input.
+                let sprite = Sprite::load_checked(&path, |file| sprites_windows::inspect(file).map(|_| ())).ok();
+                Pending::Visit(sprite, flight)
+            }
         }
     }
 }
@@ -145,6 +152,7 @@ impl Request {
 enum Pending {
     Launch(Cast, SyncSender<LRESULT>),
     Open(Result<Cast>),
+    Visit(Option<Sprite>, Flight),
 }
 
 impl Cast {
@@ -159,13 +167,19 @@ impl Cast {
 }
 
 impl Pending {
-    fn accept(self, scene: &Scene) -> Result<Option<Cast>> {
+    fn accept(self, scene: &mut Scene) -> Result<Option<Cast>> {
         match self {
             Self::Launch(cast, reply) => {
                 // If the sender timed out while a menu was open, discard the request.
                 let fits = scene.can_add(cast.sprites.len());
                 let delivered = reply.send(if fits { ACCEPTED } else { FULL }).is_ok();
                 Ok((delivered && fits).then_some(cast))
+            }
+            Self::Visit(sprite, flight) => {
+                if let Some(sprite) = sprite {
+                    scene.arrive(flight, &sprite);
+                }
+                Ok(None)
             }
             Self::Open(result) => {
                 let cast = result?;
@@ -297,7 +311,7 @@ impl Inbox {
         Ok(())
     }
 
-    pub(super) fn receive(&self, scene: &Scene) -> Result<Option<Cast>> {
+    pub(super) fn receive(&self, scene: &mut Scene) -> Result<Option<Cast>> {
         match self.requests.try_recv() {
             Ok(pending) => pending.accept(scene),
             Err(_) => Ok(None),
@@ -317,6 +331,39 @@ mod tests {
     use sprites::{Desktop, Facing, Gravity, ScreenEdges, State};
     use std::sync::{Arc, Barrier};
     use std::time::Instant;
+
+    #[test]
+    fn the_loader_rechecks_custom_arrivals_after_a_file_changes_or_disappears() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("Local copy.spr");
+        std::fs::copy("examples/wisp.spr", &path).unwrap();
+        std::fs::copy("examples/lights.png", home.path().join("lights.png")).unwrap();
+        let mut from = Scene::new(Desktop::new([[0, 0, 300, 200]]).unwrap());
+        from.set_screen_edges(ScreenEdges::Wrap);
+        from.set_gravity(Gravity::Off);
+        let id = from.add(&Sprite::load("examples/wisp.spr").unwrap(), (160, 80), None, None);
+        let (body, desktop) = from.input(id).unwrap();
+        body.press((160, 80), Duration::ZERO);
+        body.release((200, 80), desktop, Duration::from_millis(40));
+        let mut pending = None;
+        from.send_flights(Duration::from_millis(200), |flight| {
+            pending = Some(flight);
+            true
+        });
+        let flight = pending.unwrap();
+        let mut to = Scene::new(Desktop::new([[0, 0, 640, 480]]).unwrap());
+        to.set_screen_edges(ScreenEdges::Wrap);
+        let visit = || Request::Visit(path.clone(), flight.clone()).load();
+        visit().accept(&mut to).unwrap();
+        let id = to.frames().next().unwrap().0;
+        assert_eq!(to.get(id).unwrap().sprite().source(), Some(&sprites::Source::File(path.canonicalize().unwrap())));
+        to.remove(id);
+        std::fs::write(&path, format!("{} ", include_str!("../../examples/wisp.spr"))).unwrap();
+        visit().accept(&mut to).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        visit().accept(&mut to).unwrap();
+        assert_eq!(to.frames().count(), 0);
+    }
 
     #[test]
     fn explorer_opens_the_same_group_on_first_and_later_launches() {
@@ -376,8 +423,8 @@ mod tests {
         let mut arrivals = super::super::Arrivals::default();
         let area = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 640, bottom: 480 };
         let position = (417, 256);
-        for request in [Request::Place(Pack::Pip, position), Request::Open(vec![Pack::Pip])] {
-            let cast = request.load().accept(&scene).unwrap().unwrap();
+        for request in [Request::Place(Pack::PIP, position), Request::Open(vec![Pack::PIP])] {
+            let cast = request.load().accept(&mut scene).unwrap().unwrap();
             arrivals.add(&mut scene, cast, area);
         }
         let positions = scene.frames().map(|(_, position, _)| position).collect::<Vec<_>>();
@@ -396,11 +443,11 @@ mod tests {
         cast.check_room(&scene).unwrap();
         scene.add(&cast.sprites[0], (30, 50), None, None);
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&mut scene).unwrap().is_none());
         assert_eq!(answer.try_recv().unwrap(), FULL);
-        let drop = Request::Place(Pack::Pip, (12, 34)).load();
+        let drop = Request::Place(Pack::PIP, (12, 34)).load();
         scene.set_sprite_limit(1);
-        assert!(drop.accept(&scene).is_err());
+        assert!(drop.accept(&mut scene).is_err());
         assert_eq!(scene.frames().count(), 1);
     }
 
@@ -410,17 +457,17 @@ mod tests {
         let cast = Open::default().load().unwrap();
         let (reply, cancelled) = mpsc::sync_channel(0);
         drop(cancelled);
-        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&mut scene).unwrap().is_none());
 
         let cast = Open { demo: true, ..Default::default() }.load().unwrap();
         let first = scene.add(&cast.sprites[0], (30, 50), None, None);
         scene.perform(first, sprites::Action::Duplicate(Scene::MAX_CHARACTERS - 2));
         assert!(scene.can_add(1));
         let (reply, answer) = mpsc::sync_channel(1);
-        assert!(Pending::Launch(cast, reply).accept(&scene).unwrap().is_none());
+        assert!(Pending::Launch(cast, reply).accept(&mut scene).unwrap().is_none());
         assert_eq!(answer.try_recv().unwrap(), FULL);
         let group = Open { demo: true, ..Default::default() };
-        assert!(Pending::Open(group.load()).accept(&scene).is_err());
+        assert!(Pending::Open(group.load()).accept(&mut scene).is_err());
         assert_eq!(scene.frames().count(), Scene::MAX_CHARACTERS - 1);
     }
 
@@ -443,7 +490,7 @@ mod tests {
                     arrivals.add(&mut scene, first, area);
                     let deadline = Instant::now() + Duration::from_secs(6);
                     while scene.frames().count() < 4 && Instant::now() < deadline {
-                        if let Some(cast) = inbox.receive(&scene).unwrap() {
+                        if let Some(cast) = inbox.receive(&mut scene).unwrap() {
                             arrivals.add(&mut scene, cast, area);
                         }
                         thread::sleep(Duration::from_millis(2));

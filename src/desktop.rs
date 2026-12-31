@@ -952,6 +952,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
     }
     let mut arrivals = Arrivals::default();
     let mut work = work_area()?;
+    library.remember(&first.sprites);
     arrivals.add(&mut scene, first, work);
 
     let mut client = Client::new(scene);
@@ -1051,7 +1052,13 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
         }
         let redraw = current.advance(library, change, elapsed);
         let World { client, watch, start, .. } = &mut *current;
-        if let Err(error) = client.poll()
+        let result = client.poll_with(|hash, flight| {
+            if let Some(path) = session.library.visitor(hash) {
+                // Like any one-way throw, a busy receiver can decline.
+                let _ = session.inbox.open(Request::Visit(path.to_owned(), flight));
+            }
+        });
+        if let Err(error) = result
             && client.connection() != Connection::Connecting
         {
             session.tray.notice(&format!("Connection stopped. {error}"));
@@ -1061,6 +1068,7 @@ pub fn run(open: Open, duration: Option<Duration>, overrides: &[Setting], relay:
         match session.inbox.receive(scene) {
             Ok(Some(cast)) => {
                 work = work_area().unwrap_or(work);
+                session.library.remember(&cast.sprites);
                 arrivals.add(scene, cast, work);
             }
             Ok(None) => {}
@@ -1181,7 +1189,7 @@ mod tests {
     #[test]
     fn dismissing_the_last_sprite_ends_an_offline_session() {
         with_hidden_world(|world| {
-            let id = world.client.scene.add(&Pack::Pip.load().unwrap(), (510, 80), None, None);
+            let id = world.client.scene.add(&Pack::PIP.load().unwrap(), (510, 80), None, None);
             world.present(Duration::ZERO, false).unwrap();
             assert_eq!(world.views.len(), 1);
             assert!(!world.finished());
@@ -1194,7 +1202,7 @@ mod tests {
     #[test]
     fn moving_hidden_windows_preserves_topmost_visibility_and_focus_for_new_arrivals_too() {
         with_hidden_world(|world| {
-            let pack = Pack::Pip.load().unwrap();
+            let pack = Pack::PIP.load().unwrap();
             let focus = unsafe { GetFocus() };
             for (index, top) in [true, false, true].into_iter().enumerate() {
                 if index > 0 {
@@ -1230,7 +1238,7 @@ mod tests {
             let work = RECT { left: -width, top: -100, right: 0, bottom: height - 100 };
             let mut scene = Scene::new(desktop);
             let mut arrivals = Arrivals::default();
-            arrivals.add(&mut scene, Cast::load(&vec![Pack::Pip; count]).unwrap(), work);
+            arrivals.add(&mut scene, Cast::load(&vec![Pack::PIP; count]).unwrap(), work);
             let mut positions = Vec::<(i32, i32)>::new();
             for (_, (x, y), sample) in scene.frames() {
                 let (w, h) = sample.image.dimensions();
@@ -1242,7 +1250,7 @@ mod tests {
             assert_eq!(positions.len(), count);
         }
 
-        let cast = Cast::load(&vec![Pack::Pip; Scene::MAX_CHARACTERS]).unwrap();
+        let cast = Cast::load(&vec![Pack::PIP; Scene::MAX_CHARACTERS]).unwrap();
         let tiny = RECT { left: 0, top: 0, right: 320, bottom: 200 };
         let positions = Arrivals::default().positions(&cast, tiny);
         let distinct = positions.iter().collect::<std::collections::HashSet<_>>();
@@ -1255,11 +1263,11 @@ mod tests {
         let mut scene = Scene::new(Desktop::new([[0, 0, 800, 600]]).unwrap());
         let work = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let mut arrivals = Arrivals::default();
-        let mut placed = Cast::load(&[Pack::Pip]).unwrap();
+        let mut placed = Cast::load(&[Pack::PIP]).unwrap();
         placed.origin = Some((321, 123));
         arrivals.add(&mut scene, placed, work);
         for _ in 0..2 {
-            arrivals.add(&mut scene, Cast::load(&[Pack::Pip]).unwrap(), work);
+            arrivals.add(&mut scene, Cast::load(&[Pack::PIP]).unwrap(), work);
         }
         assert_eq!(scene.frames().map(|(_, pos, _)| pos).collect::<Vec<_>>(), [(321, 123), (32, 117), (86, 117)]);
     }

@@ -2,14 +2,24 @@
 
 use super::{Character, Duration, Id, Point, Scene, Sprite, State, network};
 use crate::terrain::Passage;
-use crate::{Original, Source};
+use crate::{Fingerprint, Original, Source};
 use serde::{Deserialize, Serialize};
 
+// Preserve the original three JSON strings. New bundled names can cross a
+// relay built before their artwork existed. Only the receiver resolves them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Identity {
+    Bundled(String),
+    Custom(Fingerprint),
+}
+
 /// The complete transferable state. Neither a pack path nor a target address is accepted.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flight {
-    original: Original,
+    #[serde(rename = "original")]
+    identity: Identity,
     passage: Passage,
     travel: [f64; 2],
     velocity: [f64; 2],
@@ -19,13 +29,32 @@ pub struct Flight {
 }
 
 impl Flight {
-    /// Which bundled character to use on the receiving desktop.
-    pub fn original(&self) -> Original {
-        self.original
+    /// Resolve a bundled name against this build's catalog.
+    pub fn original(&self) -> Option<Original> {
+        let Identity::Bundled(name) = &self.identity else { return None };
+        Original::ALL.iter().copied().find(|original| original.name() == name)
+    }
+
+    /// Match a custom character without sharing its files or local name.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        match self.identity {
+            Identity::Custom(hash) => Some(hash),
+            Identity::Bundled(_) => None,
+        }
+    }
+
+    /// The first network release accepts only these three names.
+    pub fn legacy(&self) -> bool {
+        matches!(self.original(), Some(Original::Pip | Original::Glint | Original::Wisp))
     }
 
     /// Reject malformed motion before forwarding it or applying it to a scene.
     fn valid(&self) -> bool {
+        if let Identity::Bundled(name) = &self.identity
+            && (name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name == "." || name == "..")
+        {
+            return false;
+        }
         self.passage.valid()
             && self.travel.iter().all(|v| v.abs() <= 64.0)
             && self.velocity.iter().all(|v| v.abs() <= super::super::MAX_SPEED)
@@ -41,24 +70,29 @@ impl Flight {
 
 impl Scene {
     /// Advance a connected desktop and count the flights queued for delivery.
-    /// Local packs and flights that cannot enter the send queue wrap at home.
+    /// Unnamed effects and flights that cannot enter the send queue wrap at home.
     pub fn send_flights(&mut self, now: Duration, mut send: impl FnMut(Flight) -> bool) -> usize {
         let mut sent = 0;
         let mut pending = Vec::new();
         self.advance_with(now, |scene| {
             scene.step(|member, offset| {
-                let Some(Source::Original(original)) = member.body.player.sprite.source else { return false };
-                pending.push((member.id, original, offset));
+                let sprite = &member.body.player.sprite;
+                let identity = match (&sprite.source, sprite.fingerprint) {
+                    (Some(Source::Original(original)), _) => Identity::Bundled(original.name().into()),
+                    (_, Some(hash)) => Identity::Custom(hash),
+                    _ => return false,
+                };
+                pending.push((member.id, identity, offset));
                 true
             });
-            for (id, original, offset) in pending.drain(..) {
+            for (id, identity, offset) in pending.drain(..) {
                 let i = scene.index(id).unwrap();
                 let member = &scene.members[i];
                 let body = &member.body;
                 let player = &body.player;
                 let phase = player.elapsed(scene.tick).as_millis() % player.clip.duration().as_millis().max(1);
                 let flight = Flight {
-                    original,
+                    identity,
                     passage: scene.desktop.passage(member.before, body.size, offset),
                     travel: [body.position.x - member.before.x, body.position.y - member.before.y],
                     velocity: [body.velocity.x, body.velocity.y],
@@ -78,9 +112,18 @@ impl Scene {
         sent
     }
 
+    /// Reuse a local copy already in the scene without loading another sheet.
+    pub fn find_sprite(&self, hash: Fingerprint) -> Option<Sprite> {
+        self.members.iter().find(|m| m.body.player.sprite.fingerprint == Some(hash)).map(|m| m.body.sprite())
+    }
+
     /// Admit a visitor using the receiving desktop's current edges and cast limit.
     pub fn arrive(&mut self, flight: Flight, sprite: &Sprite) -> Option<Id> {
-        if !self.can_add(1) || !flight.valid() || sprite.source() != Some(&Source::Original(flight.original)) {
+        let matches = match &flight.identity {
+            Identity::Bundled(name) => matches!(sprite.source(), Some(Source::Original(original)) if original.name() == name),
+            Identity::Custom(hash) => sprite.fingerprint().as_ref() == Some(hash),
+        };
+        if !matches || !self.can_add(1) || !flight.valid() {
             return None;
         }
         let (w, h) = sprite.dimensions();

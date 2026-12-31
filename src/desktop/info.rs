@@ -301,7 +301,7 @@ mod tests {
     fn the_hidden_info_window_keeps_short_credits_compact_and_long_credits_scrollable() {
         let library = Library::default();
         let empty = Info::new(&fixture(json!([])), &library).unwrap();
-        let original = Pack::Pip.load().unwrap();
+        let original = Pack::PIP.load().unwrap();
         let pip = Info::new(&original, &library).unwrap();
         assert_eq!(pip._card.collection, Library::ORIGINALS);
         assert_eq!(pip._card.portrait.dimensions(), original.dimensions());
