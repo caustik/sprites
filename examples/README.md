@@ -10,6 +10,8 @@ If you share a pack using this artwork, include the [artist credit and CC BY 4.0
 
 ![Pip standing, walking and jumping](pip.png)
 
+The [character gallery](friends/README.md) pairs each additional companion with a single matching PNG sheet. Keep both files together. The bottom row of each sheet plays when you say goodbye.
+
 [The second sheet](lights.png) holds Glint, Wisp and the rising heart, one animation per row.
 
 ![Glint twinkling, Wisp flying and a heart rising](lights.png)

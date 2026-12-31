@@ -145,6 +145,28 @@ fn stacks_settle_in_either_creation_order_and_wake_when_the_base_leaves() {
 }
 
 #[test]
+fn pip_lands_on_a_shell_or_a_frog_and_falls_when_they_walk_away() {
+    let pip = Sprite::load("examples/pip.spr").unwrap();
+    for name in ["Moss", "Pogo"] {
+        let base = Sprite::load(format!("examples/friends/{name}.spr")).unwrap();
+        let mut world = scene();
+        let low = world.add(&base, (340, 400 - base.dimensions().1 as i32), None, None);
+        let high = world.add(&pip, (344, 90), None, None);
+        run(&mut world, 0, 1200);
+        // Follow a full idle cycle, including the instant Pogo straightens up.
+        for time in (1200..4000).step_by(8) {
+            world.advance(ms(time));
+            let distance = gap(&world, high, low, true);
+            assert!(matches!(distance, Some(0 | 1)), "{name} at {time} ms: {distance:?}");
+        }
+        world.control(Some((low, Controls { right: true, ..Default::default() })));
+        run(&mut world, 4000, 5800);
+        assert_eq!(world.get(high).unwrap().position().1, 400 - pip.dimensions().1 as i32, "{name}");
+        assert!(gap(&world, high, low, true).is_none());
+    }
+}
+
+#[test]
 fn a_jumping_pip_still_tosses_the_pip_on_his_head() {
     let pack = Sprite::load("examples/pip.spr").unwrap();
     let mut world = scene();

@@ -1,6 +1,6 @@
 //! The built-in cast and each local folder have independent indexes and shuffle rounds.
 
-use crate::Pack;
+use crate::{FRIENDS, Pack};
 use anyhow::{Context, Result, ensure};
 use sprites::Sprite;
 use std::fs;
@@ -137,6 +137,7 @@ impl Collection {
     fn originals() -> Self {
         let entries = [("Glint", Pack::Glint), ("Pip", Pack::Pip), ("Wisp", Pack::Wisp)]
             .into_iter()
+            .chain(FRIENDS.iter().enumerate().map(|(id, friend)| (friend.name, Pack::Friend(id))))
             .map(|(name, pack)| Entry { name: name.into(), pack })
             .collect();
         let index = OnceLock::from(Ok(Index { canonical_root: None, entries, skipped: Vec::new() }));
@@ -454,11 +455,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let east = home.path().join("East/Classic");
         let west = home.path().join("West/Classic");
+        let mut library = Library::default();
+        let built_ins: HashSet<_> = library.collections()[0].entries().iter().map(|e| e.pack.clone()).collect();
+        let large_count = built_ins.len() + 3;
         pack(&east.join("Fox.spr"));
-        for i in 0..6 {
+        for i in 0..large_count {
             pack(&west.join(format!("Fox {i}.spr")));
         }
-        let mut library = Library::default();
         let pip = Pick::Named { collection: 0, entry: 1 };
         assert_eq!(library.select(pip).unwrap(), Pack::Pip);
         library.add(east.clone()).unwrap();
@@ -470,14 +473,14 @@ mod tests {
         library.add(empty).unwrap();
         assert_eq!(library.folders().count(), 4);
         assert_eq!(library.collections[1].wait_for_index().entries.len(), 1);
-        assert_eq!(library.collections[2].wait_for_index().entries.len(), 6);
+        assert_eq!(library.collections[2].wait_for_index().entries.len(), large_count);
         assert!(library.collections[3].index.wait().is_err());
         assert!(library.collections[4].wait_for_index().entries.is_empty());
         assert!(library.select(Pick::SurpriseFrom(3)).is_err());
         assert!(library.select(Pick::SurpriseFrom(4)).is_err());
         let mut originals = HashSet::new();
         let mut large = HashSet::new();
-        for _ in 0..6 {
+        for _ in 0..large_count {
             let mut groups = HashSet::new();
             for _ in 0..3 {
                 let pack = library.select(Pick::Surprise).unwrap();
@@ -499,14 +502,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(originals, HashSet::from([Pack::Pip, Pack::Glint, Pack::Wisp]));
-        let picks: HashSet<_> = (0..6).map(|_| library.select(Pick::SurpriseFrom(2)).unwrap()).collect();
+        assert_eq!(originals, built_ins);
+        let picks: HashSet<_> = (0..large_count).map(|_| library.select(Pick::SurpriseFrom(2)).unwrap()).collect();
         assert_eq!(picks, large);
         library.select(Pick::Surprise).unwrap();
         library.forget(1);
         library.forget(0);
         library.refresh(1).unwrap();
-        assert_eq!(library.collections[1].wait_for_index().entries.len(), 6);
+        assert_eq!(library.collections[1].wait_for_index().entries.len(), large_count);
         assert_eq!(library.select(pip).unwrap(), Pack::Pip);
         assert!(east.exists());
         let selected = library.select(Pick::Named { collection: 1, entry: 0 }).unwrap();

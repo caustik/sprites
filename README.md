@@ -29,7 +29,7 @@ cargo build --locked --release
 .\target\release\sprites.exe
 ```
 
-Pip arrives on his own. Click the fox by the clock and choose **Browse collections…** to meet Glint and Wisp. Drag a preview onto the desktop. Choose **Exit Sprites** from the tray to close everyone at once.
+Pip arrives on his own. Click the fox by the clock and choose **Browse collections…** to meet the [rest of the cast](#meet-the-cast). Drag a preview onto the desktop. Choose **Exit Sprites** from the tray to close everyone at once.
 
 For a [four-character demo](#meet-the-cast), start with `.\target\release\sprites.exe --demo`.
 
@@ -96,7 +96,7 @@ If the gap between a window and the edge of the desktop is too narrow for Pip, h
 
 Choose **Browse collections…** from the tray. Click a card to invite that character, or drag the animated preview out of the library and let go where you want them to appear. Try releasing Pip just above the title bar. He can land on the library and fall when you slide it out from under him. To cancel a drag, press **Escape** or release inside the library.
 
-The library stays open so you can invite a few more. **Pip & friends** always includes Pip, Glint and Wisp, even if you move or remove every local folder.
+The library stays open so you can invite a few more. All 19 characters in **Pip & friends** stay available even if you move or remove every local folder.
 
 Drag local files or folders from Explorer anywhere onto the library. A folder becomes a remembered collection. Dropping it again selects the same collection. A group of `.spr` and `.spi` files opens together on the desktop without adding their parent folders. You can mix folders and files in one drop. This works without installing the thumbnail provider.
 
@@ -158,6 +158,10 @@ Mouse gravity pauses roaming on affected characters. Packs with `disableSpriteCo
 
 The demo brings two foxes, a star named Glint and a flying Wisp. Drag a fox over the star, then release to collect it. Glint turns into a [rising heart](examples/wish.spi). To replay the original encounter, start a fresh session with `--demo --gravity on --edges bounce`.
 
+Open **Browse collections…** to meet [16 more friends](examples/friends/README.md). Try dropping Pip onto Moss, the tortoise. When Moss walks away, Pip falls right off. Double-click a character to see their farewell.
+
+![Pip rides on Moss while Soot naps, Bumble hovers and Rivet marches past.](docs/Neighbours.gif)
+
 ## Try a pack
 
 The [pack guide](examples/README.md) shows which files travel together and how to make your own character. To try the examples on disk, run any of these commands from the repository root.
@@ -170,7 +174,7 @@ The [pack guide](examples/README.md) shows which files travel together and how t
 
 Run Sprites again while Pip is on the desktop to add another fox. You can also pass one or more local `.spr` or `.spi` paths. Each character gets its own window and joins the existing scene, so characters from separate launches can land on each other and collect items.
 
-The first launch sets gravity, screen edges, the visit interval and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals. `--demo` adds the whole cast.
+The first launch sets gravity, screen edges, the visit interval and the optional time limit. Later launches leave those settings alone. `--no-roam` and `--state` apply to the new arrivals. `--demo` adds the four demo characters.
 
 Relative paths use the launching process's working directory. If a pack fails to load or the group would exceed your sprite limit, the launch fails and adds nobody. The demo needs four free places. Closing the last character or effect ends the session.
 
@@ -209,6 +213,7 @@ The [`sprites-engine` package](engine/Cargo.toml) builds the portable [`sprites`
 
 Two examples render GIFs directly from the simulation without opening desktop windows. Both use new output paths.
 
+- `cargo run --locked --release --example showcase -- <directory> --friends` writes 16 individual animations and four scenes with Pip for the [gallery](examples/friends/README.md). Use an empty directory.
 - `cargo run --release --example showcase -- <directory>` writes the [opening animation](docs/Encore.gif) and nine other GIFs into an existing directory. The [showcase](examples/showcase.rs) supplies illustrated windows and scripted input. Copy `Encore.gif` into `docs/` to refresh the animation above. In `Stacks.gif`, Pip tosses a passenger with a jump. In `Wave.gif`, eight Pips jump in turn to catch falling stars.
 - `cargo run --release --example throw -- <output.gif>` renders a [single throw](examples/throw.rs).
 
@@ -282,7 +287,7 @@ cargo build --locked --release -p sprites-relay
 cargo run --locked --release -p sprites-relay --example connected -- --realtime <output.gif>
 ```
 
-The [recorder](examples/showcase/connected.rs) starts a relay on an available loopback port and launches five client processes. Each runs its own clock and keeps simulating while a throw is in flight. The recorder collects the panels, checks all eight crossings and stops the processes it started. Only the bundled characters travel. Each desktop uses its own artwork.
+The [recorder](examples/showcase/connected.rs) starts a relay on an available loopback port and launches five client processes. Each runs its own clock and keeps simulating while a throw is in flight. The recorder collects the panels, checks all eight crossings and stops the processes it started. Only Pip, Glint and Wisp travel. Each desktop uses its own artwork.
 
 In real time the recorder adds 25 ms of delay to each outgoing relay message. **Live relay** shows how long the last handoff took, from departure until the receiving desktop adds the visitor to its scene. Both timestamps come from the recording computer. A coloured segment lights up for each completed crossing. Omit `--realtime` to use a shared clock and reproduce the [five-desktop animation](docs/Connected.gif). Its frames match `Network.gif` from the single-process showcase.
 

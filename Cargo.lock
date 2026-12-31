@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "sprites"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "sprites-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "fastrand",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "sprites-relay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "sprites-thumbnails"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "sprites-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "windows-sys 0.61.2",

@@ -537,7 +537,7 @@ mod tests {
             let layout = browser.view.borrow().layout;
             let [_, top, _, list_height] = layout.bounds(SOURCES);
             assert!(top + list_height <= layout.bounds(ADD)[1]);
-            assert_eq!(browser.view.borrow().catalog.cards.len(), 3);
+            assert_eq!(browser.view.borrow().catalog.cards.len(), library.collections()[0].wait_for_index().entries.len());
             if let Some(folder) = &output {
                 assert!(folder.is_absolute() && folder.is_dir());
                 let path = folder.join(format!("{name}.png"));

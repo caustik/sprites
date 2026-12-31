@@ -12,6 +12,8 @@ use sprites::{Action, Controls, Desktop, Gravity, Scene, ScreenEdges, Sprite, Wi
 
 #[path = "showcase/canvas.rs"]
 mod canvas;
+#[path = "showcase/friends.rs"]
+mod friends;
 #[path = "showcase/network.rs"]
 mod network;
 
@@ -166,10 +168,13 @@ fn layout(windows: &[Window]) -> Desktop {
     Desktop::new([[0, 0, 480, FLOOR]]).unwrap().with_windows(windows.to_vec())
 }
 
-fn render(path: &Path, frames: i32, mut draw: impl FnMut(&mut Canvas, i32, Duration)) -> Result<()> {
+fn render(path: &Path, frames: i32, draw: impl FnMut(&mut Canvas, i32, Duration)) -> Result<()> {
+    render_on(path, &Canvas::night(), frames, draw)
+}
+
+fn render_on(path: &Path, sky: &Canvas, frames: i32, mut draw: impl FnMut(&mut Canvas, i32, Duration)) -> Result<()> {
     let mut gif = GifEncoder::new_with_speed(File::create_new(path)?, 10);
     gif.set_repeat(Repeat::Infinite)?;
-    let sky = Canvas::night();
     for tick in 0..frames {
         let mut frame = Canvas(sky.0.clone());
         draw(&mut frame, tick, Duration::from_millis(tick as u64 * 30));
@@ -457,6 +462,9 @@ fn connected(path: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let folder = std::env::args_os().nth(1).context("pass an output directory")?;
     let folder = Path::new(&folder);
+    if std::env::args_os().nth(2).is_some_and(|mode| mode == "--friends") {
+        return friends::record(folder);
+    }
     connected(&folder.join("Network.gif"))?;
     let pip = Sprite::load("examples/pip.spr")?;
     let star = Sprite::load("examples/glint.spr")?;

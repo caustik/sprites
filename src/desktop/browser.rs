@@ -1196,7 +1196,8 @@ mod tests {
     fn native_resize_and_scroll_work_without_the_outer_message_loop() {
         let browser = Browser::new(&Library::default(), true, |_, _| Ok(())).unwrap();
         let grid = browser.child(GRID);
-        let mut guests = (3..4000).map(|entry| Card {
+        let built_ins = browser.view.borrow().catalog.cards.len();
+        let mut guests = (built_ins..4000).map(|entry| Card {
             name: format!("Guest {entry}"),
             source: "Guests".into(),
             pick: Pick::Named { collection: 1, entry },
@@ -1208,6 +1209,7 @@ mod tests {
             assert_ne!(SetWindowPos(browser.hwnd, null_mut(), 0, 0, px(width, dpi), px(height, dpi), flags), 0);
             browser.view.borrow().range()
         };
+        let home = resize(730, 540);
         browser.view.borrow_mut().catalog.cards.extend(guests.by_ref().take(32));
         let narrow = resize(690, 430);
         for (code, position) in [(SB_THUMBTRACK, 235), (SB_THUMBTRACK, 15), (SB_THUMBPOSITION, 0)] {
@@ -1240,6 +1242,7 @@ mod tests {
         assert_eq!(browser.view.borrow().range().end, 4000);
         browser.select(&Library::default(), Some(0)).unwrap();
         assert_eq!(browser.view.borrow().offset, 0);
-        assert_eq!(browser.view.borrow().range(), 0..3);
+        assert_eq!(browser.view.borrow().catalog.cards.len(), built_ins);
+        assert_eq!(browser.view.borrow().range(), home);
     }
 }

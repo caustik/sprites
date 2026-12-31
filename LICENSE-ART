@@ -7,10 +7,11 @@ Attribution 4.0 International licence (CC BY 4.0).
 https://creativecommons.org/licenses/by/4.0/
 https://creativecommons.org/licenses/by/4.0/legalcode
 
-This covers the artwork in examples/pip.png and examples/lights.png,
-the pixel portraits in windows/src/portrait.rs and thumbnail/src/icon.rs,
-and the original illustrations in examples/showcase.rs. It also covers
-the same artwork when embedded in the application or installer.
+This covers the artwork in examples/pip.png, examples/lights.png and
+examples/friends/, the pixel portraits in windows/src/portrait.rs and
+thumbnail/src/icon.rs, and the original illustrations in examples/showcase.rs
+and examples/showcase/. It also covers the same artwork in previews,
+the application and the installer.
 
 Suggested credit
 

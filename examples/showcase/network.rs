@@ -15,44 +15,6 @@ const ORIGINS: [(i32, i32); 5] = [(290, 222), (564, 222), (290, 412), (290, 32),
 const ACCENTS: [u32; 5] = [0xc2aaff, MINT, 0xff91ba, 0x84dcff, GOLD];
 pub(super) const FRAMES: i32 = 256;
 
-fn text(c: &mut Canvas, left: i32, top: i32, s: &str, scale: i32, color: u32) {
-    for (i, letter) in s.chars().enumerate() {
-        let rows = match letter {
-            'S' => [15, 16, 16, 14, 1, 1, 30],
-            'P' => [30, 17, 17, 30, 16, 16, 16],
-            'R' => [30, 17, 17, 30, 20, 18, 17],
-            'I' => [31, 4, 4, 4, 4, 4, 31],
-            'T' => [31, 4, 4, 4, 4, 4, 4],
-            'E' => [31, 16, 16, 30, 16, 16, 31],
-            'O' | '0' => [14, 17, 17, 17, 17, 17, 14],
-            'N' => [17, 25, 25, 21, 19, 19, 17],
-            'L' => [16, 16, 16, 16, 16, 16, 31],
-            'A' => [14, 17, 17, 31, 17, 17, 17],
-            'V' => [17, 17, 17, 17, 17, 10, 4],
-            'Y' => [17, 17, 10, 4, 4, 4, 4],
-            'M' => [17, 27, 21, 21, 17, 17, 17],
-            '-' => [0, 0, 0, 31, 0, 0, 0],
-            '1' => [4, 12, 4, 4, 4, 4, 14],
-            '2' => [14, 17, 1, 2, 4, 8, 31],
-            '3' => [30, 1, 1, 14, 1, 1, 30],
-            '4' => [2, 6, 10, 18, 31, 2, 2],
-            '5' => [31, 16, 16, 30, 1, 1, 30],
-            '6' => [14, 16, 16, 30, 17, 17, 14],
-            '7' => [31, 1, 2, 4, 8, 8, 8],
-            '8' => [14, 17, 17, 14, 17, 17, 14],
-            '9' => [14, 17, 17, 15, 1, 1, 14],
-            _ => [0; 7],
-        };
-        for (y, row) in rows.into_iter().enumerate() {
-            for x in 0..5 {
-                if row & (16 >> x) != 0 {
-                    c.rect(left + (6 * i as i32 + x) * scale, top + y as i32 * scale, scale, scale, color);
-                }
-            }
-        }
-    }
-}
-
 fn sparkle(c: &mut Canvas, x: i32, y: i32, r: i32, color: u32) {
     c.rect(x - r, y, r * 2 + 1, 1, color);
     c.rect(x, y - r, 1, r * 2 + 1, color);
@@ -67,11 +29,11 @@ fn backdrop() -> Canvas {
         let y = (i * 337 + i * i * 13) % 562;
         c.rect(x, y, 2, 2, [0x29284e, 0x484470, 0x383461][i as usize % 3]);
     }
-    text(&mut c, 52, 79, "SPRITES", 4, 0x684b9a);
-    text(&mut c, 52, 75, "SPRITES", 4, 0xffefdc);
+    c.text(52, 79, "SPRITES", 4, 0x684b9a);
+    c.text(52, 75, "SPRITES", 4, 0xffefdc);
     c.disc(80, 128, 7, 0x214252);
     c.disc(80, 128, 4, MINT);
-    text(&mut c, 95, 121, "5 ONLINE", 2, MINT);
+    c.text(95, 121, "5 ONLINE", 2, MINT);
     // A little ringed planet.
     c.disc(680, 470, 30, 0x62499d);
     c.disc(676, 465, 25, 0xa67cd9);
@@ -160,7 +122,7 @@ fn panel(c: &mut Canvas, i: usize, screen: Canvas, lit: bool) {
     c.rect(x - 5, y - 17, W + 10, H + 20, trim);
     c.rect(x - 3, y - 19, W + 6, H + 24, trim);
     c.rect(x - 3, y - 2, W + 6, H + 5, INK);
-    text(c, x + 4, y - 14, &format!("{:02}", i + 1), 1, INK);
+    c.text(x + 4, y - 14, &format!("{:02}", i + 1), 1, INK);
     for j in 0..3 {
         c.rect(x + W - 24 + j * 8, y - 13, 5, 5, INK);
     }
@@ -347,9 +309,9 @@ pub(super) fn record(path: &Path, mut advance: impl FnMut(i32) -> Result<Snapsho
         }
         let active = pulse.filter(|(start, _, _)| step - start < 6);
         if let Some(ms) = snapshot.latency_ms {
-            text(&mut frame, 62, 410, "LIVE RELAY", 2, MINT);
+            frame.text(62, 410, "LIVE RELAY", 2, MINT);
             let readout = if ms == 0 { "--- MS".to_string() } else { format!("{ms:>3} MS") };
-            text(&mut frame, 67, 439, &readout, 3, if active.is_some() { GOLD } else { 0xffefdc });
+            frame.text(67, 439, &readout, 3, if active.is_some() { GOLD } else { 0xffefdc });
             for i in 0..8 {
                 let color = route.get(i).map_or(0x3e385d, |&(_, to)| ACCENTS[to - 1]);
                 frame.rect(62 + 15 * i as i32, 474, 12, 4, color);

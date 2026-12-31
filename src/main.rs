@@ -70,11 +70,48 @@ struct Cast {
     origin: Option<(i32, i32)>,
 }
 
+// New companions use ordinary local packs. Only Original identities go on the wire.
+struct Friend {
+    name: &'static str,
+    definition: &'static [u8],
+    sheet: &'static [u8],
+}
+
+macro_rules! friend {
+    ($name:literal) => {
+        Friend {
+            name: $name,
+            definition: include_bytes!(concat!("../examples/friends/", $name, ".spr")),
+            sheet: include_bytes!(concat!("../examples/friends/", $name, ".png")),
+        }
+    };
+}
+
+const FRIENDS: &[Friend] = &[
+    friend!("Moss"),
+    friend!("Soot"),
+    friend!("Bumble"),
+    friend!("Rivet"),
+    friend!("Pogo"),
+    friend!("Puddle"),
+    friend!("Tumble"),
+    friend!("Peep"),
+    friend!("Fig"),
+    friend!("Wick"),
+    friend!("Ember"),
+    friend!("Luna"),
+    friend!("Sir Button"),
+    friend!("Orbit"),
+    friend!("Reel"),
+    friend!("Biscuit"),
+];
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Pack {
     Pip,
     Glint,
     Wisp,
+    Friend(usize),
     File(PathBuf),
     Collected(PathBuf, String),
 }
@@ -107,6 +144,13 @@ impl Pack {
             Self::Pip => Original::Pip.load(),
             Self::Glint => Original::Glint.load(),
             Self::Wisp => Original::Wisp.load(),
+            Self::Friend(index) => {
+                let friend = &FRIENDS[*index];
+                Sprite::embedded(&format!("{}.spr", friend.name), friend.definition, |uri| {
+                    ensure!(uri.strip_suffix(".png") == Some(friend.name), "unknown artwork {uri}");
+                    Ok(friend.sheet.to_vec())
+                })
+            }
             Self::File(path) => Sprite::load(path),
             Self::Collected(path, label) => Sprite::load_from_collection(path, label),
         }
@@ -215,6 +259,62 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use sprites::Facing;
+
+    #[test]
+    fn bundled_friends_match_their_local_packs_and_have_distinct_portraits() {
+        use std::collections::HashSet;
+
+        let folder = PathBuf::from("examples/friends");
+        let mut files: HashSet<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "spr"))
+            .collect();
+        let mut portraits = HashSet::new();
+        for (id, friend) in FRIENDS.iter().enumerate() {
+            let path = folder.join(format!("{}.spr", friend.name));
+            assert!(files.remove(&path), "{}", friend.name);
+            let embedded = Pack::Friend(id).load().unwrap();
+            let local = Sprite::load(path).unwrap();
+            assert_eq!(embedded.credits(), local.credits());
+            assert!(!embedded.credits().is_empty());
+            let preview = embedded.preview();
+            let first = preview.sample(Duration::ZERO);
+            assert!(portraits.insert(first.image.clone()), "{}", friend.name);
+            assert_eq!(first.image, local.preview().sample(Duration::ZERO).image);
+            assert_ne!(first.image, preview.sample(first.remaining.unwrap()).image, "{}", friend.name);
+        }
+        assert!(files.is_empty(), "unlisted packs: {files:?}");
+    }
+
+    #[test]
+    fn friends_take_keyboard_control_wrap_locally_and_play_their_farewells() {
+        use sprites::{Controls, Desktop, ScreenEdges};
+
+        for (index, friend) in FRIENDS.iter().enumerate() {
+            let sprite = Pack::Friend(index).load().unwrap();
+            let mut scene = Scene::new(Desktop::new([[0, 0, 320, 240]]).unwrap());
+            scene.set_screen_edges(ScreenEdges::WrapSides);
+            let start = 319 - sprite.dimensions().0 as i32;
+            let id = scene.add(&sprite, (start, 240 - sprite.dimensions().1 as i32), None, Some(42));
+            assert!(scene.get(id).unwrap().roaming());
+            scene.control(Some((id, Controls { right: true, ..Default::default() })));
+            // Wait for the entire canvas to leave, even at a tortoise's walking pace.
+            let mut now = Duration::ZERO;
+            while scene.get(id).unwrap().position().0 >= 0 {
+                now += Duration::from_millis(16);
+                assert!(now < Duration::from_secs(2), "{}", friend.name);
+                scene.send_flights(now, |_| panic!("{} left the device", friend.name));
+            }
+            let body = scene.get(id).unwrap();
+            assert!(matches!(body.pose(), State::Walk(_) | State::Run(_) | State::Fly(_)));
+            scene.destroy(id);
+            scene.advance(now + Duration::from_millis(400));
+            assert!(matches!(scene.get(id).unwrap().pose(), State::Destroy(_)));
+            scene.advance(now + Duration::from_secs(2));
+            assert_eq!(scene.frames().count(), 0);
+        }
+    }
 
     #[test]
     fn demo_collects_a_star_and_its_heart_disappears() {

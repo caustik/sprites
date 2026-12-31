@@ -122,13 +122,16 @@ impl Member {
         let dx = self.body.position.x - other.body.position.x;
         let dy = self.body.position.y - other.body.position.y;
         let bounds = other.shape.bounds?;
+        // A rising outline can pass the bottom row of a resting foot in one
+        // frame. Check the passenger as a whole, still ignoring shelves above it.
+        let resting_top = (self.was_on == Some(other.id)).then_some(self.shape.bounds?.top);
         let mut distance = f64::NEG_INFINITY;
         // Runs are traced from top to bottom. Start at the feet and skip any
         // strip that cannot extend the current contact surface.
         for a in self.shape.parts.iter().rev() {
             let reaches = |b: Rect| {
                 if vertical {
-                    a.left + dx < b.right && a.right + dx > b.left && a.top + dy < b.bottom
+                    a.left + dx < b.right && a.right + dx > b.left && resting_top.unwrap_or(a.top) + dy < b.bottom
                 } else {
                     a.top + dy < b.bottom && a.bottom + dy > b.top
                 }

@@ -82,7 +82,7 @@ mod tests {
         }
         let all = Catalog::read(&library, None, "");
         assert_eq!(all.issues.len(), 2);
-        assert_eq!(all.cards.len(), 11);
+        assert_eq!(all.cards.len(), library.collections()[0].wait_for_index().entries.len() + 8);
         assert_ne!(all.groups[1].label, all.groups[2].label);
         for card in &all.cards {
             let selected = library.select(card.pick).unwrap();
