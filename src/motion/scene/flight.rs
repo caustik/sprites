@@ -93,7 +93,7 @@ impl Scene {
                 let phase = player.elapsed(scene.tick).as_millis() % player.clip.duration().as_millis().max(1);
                 let flight = Flight {
                     identity,
-                    passage: scene.desktop.passage(member.before, body.size, offset),
+                    passage: scene.desktop.passage(member.before, body.collider(), offset),
                     travel: [body.position.x - member.before.x, body.position.y - member.before.y],
                     velocity: [body.velocity.x, body.velocity.y],
                     pose: body.pose,

@@ -74,7 +74,7 @@ impl Member {
         if self.before == self.body.position || !self.body.physics() || self.body.held() {
             return None;
         }
-        desktop.wrap_offset(self.before, self.body.position, self.body.size)
+        desktop.wrap_offset(self.before, self.body.position, self.body.collider())
     }
 
     fn enter(&mut self, desktop: &Desktop, time: Duration, Point { x, y }: Point) {
@@ -233,7 +233,7 @@ impl Scene {
     /// Release a library preview from the same position as a desktop drag.
     pub fn place(&mut self, sprite: &Sprite, origin: (i32, i32), seed: Option<u64>) -> Id {
         let mut body = Character::at(sprite, &self.desktop, origin, Some(State::Stand(Facing::Right)), self.now);
-        body.position = self.desktop.drag_position(origin.into(), body.size, body.player.sprite.behavior.fixed);
+        body.position = self.desktop.drag_position(origin.into(), body.collider(), body.player.sprite.behavior.fixed);
         body.launch(Point::default(), &self.desktop, self.now);
         self.insert(body, seed, self.now)
     }
@@ -328,7 +328,7 @@ impl Scene {
             Action::Roam => body.can_roam() && body.physics(),
             Action::Physics => !behavior.fixed,
             Action::Jump => body.physics() && behavior.jump && body.supported(&self.desktop),
-            Action::DropThrough => body.physics() && !behavior.ignore_windows && self.desktop.supports(body.position, body.size),
+            Action::DropThrough => body.physics() && !behavior.ignore_windows && self.desktop.supports(body.position, body.collider()),
             Action::Duplicate(n) => self.can_add(n) && !body.player.clip.once,
         }
     }
@@ -366,7 +366,7 @@ impl Scene {
                 let pack = body.sprite();
                 let (x, y) = body.position();
                 let size = body.size;
-                let bounds = self.desktop.limits(body.position, size);
+                let bounds = self.desktop.limits(body.position, body.collider());
                 let dir = if bounds.right - body.position.x >= body.position.x - bounds.left { 1 } else { -1 };
                 let seed = member.seed;
                 let placement = body.placement;
@@ -449,7 +449,7 @@ impl Scene {
             }
             let rise = base.before.y - base.body.position.y;
             let y = member.before.y - rise;
-            if rise > 0.0 && y < member.body.position.y && y >= desktop.travel_limits(member.before, member.body.size).top {
+            if rise > 0.0 && y < member.body.position.y && y >= desktop.travel_limits(member.before, member.body.collider()).top {
                 let member = &mut self.members[i];
                 member.body.position.y = y;
                 member.body.support = member.was_on;
@@ -499,7 +499,7 @@ impl Scene {
     fn order_contacts(&mut self) {
         self.contact_order.clear();
         self.contact_order.extend((0..self.members.len()).filter(|&i| self.members[i].body.tangible()));
-        let feet = |i: usize| self.members[i].before.y + self.members[i].body.size.y;
+        let feet = |i: usize| self.members[i].before.y + self.members[i].body.collider().bounds.bottom;
         self.contact_order.sort_unstable_by(|&a, &b| feet(b).total_cmp(&feet(a)).then(a.cmp(&b)));
     }
 

@@ -242,8 +242,9 @@ impl Character {
 
     fn shift(&mut self, dx: f64, desktop: &Desktop) -> f64 {
         let start = self.position;
-        let end = desktop.travel_limits(start, self.size).clamp(Point { x: start.x + dx, y: start.y });
-        self.position = desktop.sweep(start, end, self.size, self.player.sprite.behavior.ignore_windows, self.pass_sides());
+        let collider = self.collider();
+        let end = desktop.travel_limits(start, collider).clamp(Point { x: start.x + dx, y: start.y });
+        self.position = desktop.sweep(start, end, collider, self.player.sprite.behavior.ignore_windows, self.pass_sides());
         self.position.x - start.x
     }
 
@@ -259,7 +260,7 @@ impl Contact {
         let (near, far) = if self.reverse { (b, a) } else { (a, b) };
         if self.vertical {
             let y = far.body.position.y - self.separation;
-            let limits = desktop.travel_limits(near.body.position, near.body.size);
+            let limits = desktop.travel_limits(near.body.position, near.body.collider());
             if (limits.top..=limits.bottom).contains(&y) {
                 near.land_on(far, y, limits, desktop, time);
                 return;

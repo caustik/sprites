@@ -26,7 +26,7 @@ pub(super) struct Stardust {
 
 impl Stardust {
     pub(super) fn new(desktop: &Desktop, guest: &Character, now: Duration) -> Self {
-        let screen = desktop.span(guest.position, guest.size);
+        let screen = desktop.span(guest.position, guest.collider());
         let first = Spark { born: now, at: Self::anchor(screen, guest.center()), distance: 0.0 };
         Self { screen, sparks: [first; SAMPLES], last: 0 }
     }

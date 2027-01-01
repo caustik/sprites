@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::roam::Roam;
-use crate::terrain::{MovingEdge, Point};
+use crate::terrain::{Collider, MovingEdge, Point};
 use crate::{Desktop, Facing, Gravity, Player, Sample, Sprite, State};
 
 const STEP: Duration = Duration::from_millis(8);
@@ -154,12 +154,11 @@ impl Character {
         let (width, height) = sprite.dimensions();
         let size = Point { x: width.into(), y: height.into() };
         let origin = origin.into();
-        let position = desktop.limits(origin, size).clamp(origin);
         let pose = preview.unwrap_or(State::Stand(Facing::Right));
         let mut character = Self {
             player: sprite.play(pose),
             size,
-            position,
+            position: origin,
             velocity: Point::default(),
             pose,
             next_step: None,
@@ -170,6 +169,7 @@ impl Character {
             controls: None,
             exit: None,
         };
+        character.position = desktop.limits(origin, character.collider()).clamp(origin);
         character.player.started = now;
         if preview.is_none() {
             character.launch(Point::default(), desktop, now);
@@ -236,15 +236,16 @@ impl Character {
             grab.history.clear();
         }
         let free = self.physics() && !self.held();
+        let collider = self.collider();
         let old = self.position;
         let mut target = old;
         // Windows relocated by a new display layout never crossed the intervening space.
         if same_displays && free && !self.player.sprite.behavior.ignore_windows {
             for edge in edges {
-                edge.push(old, self.size, self.pass_sides(), &mut target);
+                edge.push(old, collider, self.pass_sides(), &mut target);
             }
         }
-        let bounds = if same_displays && free { desktop.travel_limits(old, self.size) } else { desktop.limits(old, self.size) };
+        let bounds = if same_displays && free { desktop.travel_limits(old, collider) } else { desktop.limits(old, collider) };
         self.position = bounds.clamp(target);
         if !free {
             return;
@@ -264,6 +265,10 @@ impl Character {
         if dx != 0.0 || dy != 0.0 || (!grounded && self.next_step.is_none()) {
             self.update_pose(desktop, grounded, now);
         }
+    }
+
+    fn collider(&self) -> Collider<'_> {
+        Collider::new(self.size, self.player.sprite.fixtures.as_deref())
     }
 
     fn pass_sides(&self) -> bool {
@@ -287,9 +292,10 @@ impl Character {
     }
 
     fn supported(&self, desktop: &Desktop) -> bool {
+        let collider = self.collider();
         self.support.is_some()
-            || desktop.on_floor(self.position, self.size)
-            || (!self.player.sprite.behavior.ignore_windows && desktop.supports(self.position, self.size))
+            || desktop.on_floor(self.position, collider)
+            || (!self.player.sprite.behavior.ignore_windows && desktop.supports(self.position, collider))
     }
 
     /// Pick up at the grabbed pixel, without snapping the character to the pointer.
@@ -310,18 +316,19 @@ impl Character {
 
     /// Follow the pointer, keeping a small movement threshold for clicks.
     pub fn drag(&mut self, pointer: (i32, i32), desktop: &Desktop, now: Duration) {
-        let Some(grab) = &mut self.grab else { return };
+        let Some(mut grab) = self.grab.take() else { return };
         grab.moved |= grab.press.moved(pointer);
         if grab.moved {
             let cursor = Point::from(pointer);
             let target = Point { x: cursor.x - grab.offset.x, y: cursor.y - grab.offset.y };
             let fixed = self.placement == Placement::Pinned || self.player.sprite.behavior.fixed;
-            self.position = desktop.drag_position(target, self.size, fixed);
+            self.position = desktop.drag_position(target, self.collider(), fixed);
         }
         grab.record(now, self.position);
         if grab.moved {
             self.select(State::Stand(self.facing()), now);
         }
+        self.grab = Some(grab);
     }
 
     /// Throw using the recent drag path, or cycle the preview pose on a stationary click.
@@ -348,7 +355,7 @@ impl Character {
     /// Losing capture drops the character without interpreting the interruption as a throw.
     pub fn cancel(&mut self, desktop: &Desktop, now: Duration) {
         if self.grab.take().is_some_and(|grab| grab.moved || self.physics()) {
-            self.position = desktop.limits(self.position, self.size).clamp(self.position);
+            self.position = desktop.limits(self.position, self.collider()).clamp(self.position);
             if let Some(roam) = &mut self.roam {
                 roam.pause(now);
             }
@@ -357,7 +364,7 @@ impl Character {
     }
 
     fn pin(&mut self, desktop: &Desktop, now: Duration) {
-        self.position = desktop.limits(self.position, self.size).clamp(self.position);
+        self.position = desktop.limits(self.position, self.collider()).clamp(self.position);
         self.placement = Placement::Pinned;
         self.next_step = None;
         self.support = None;
@@ -483,7 +490,7 @@ impl Character {
     fn travel(&mut self, desktop: &Desktop, target: Point) -> bool {
         let flying = self.flying(desktop);
         let pass_sides = self.pass_sides();
-        self.position = desktop.sweep(self.position, target, self.size, self.player.sprite.behavior.ignore_windows, pass_sides);
+        self.position = desktop.sweep(self.position, target, self.collider(), self.player.sprite.behavior.ignore_windows, pass_sides);
         let velocity = &mut self.velocity;
         if target.x != self.position.x {
             velocity.x *= if pass_sides { 0.0 } else { -0.45 };

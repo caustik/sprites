@@ -44,7 +44,7 @@ impl Node {
         }
         let mut visitor = home.members.remove(i);
         home.dirty = true;
-        let passage = home.desktop.passage(visitor.before, visitor.body.size, offset);
+        let passage = home.desktop.passage(visitor.before, visitor.body.collider(), offset);
         let at = away.desktop.arrival(passage, visitor.body.size).filter(|_| away.can_add(target.incoming.len() + 1))?;
         let shift = Point { x: at.x - visitor.before.x, y: at.y - visitor.before.y };
         visitor.id = away.next_id();

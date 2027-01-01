@@ -68,17 +68,18 @@ impl Scene {
     // boundary, a passenger's perch or a fast throw is never an invitation to jump.
     fn at_ledge(&self, body: &Character, direction: f64) -> bool {
         let behavior = body.player.sprite.behavior;
+        let collider = body.collider();
         if !behavior.jump
             || behavior.ignore_windows
             || body.support.is_some()
             || body.velocity.y != 0.0
             || body.velocity.x.abs() > 150.0
-            || self.desktop.on_floor(body.position, body.size)
+            || self.desktop.on_floor(body.position, collider)
         {
             return false;
         }
-        let ahead = Point { x: body.position.x + direction * (body.size.x * 0.5 + 6.0), ..body.position };
-        self.desktop.supports(body.position, body.size) && !self.desktop.supports(ahead, body.size)
+        let ahead = Point { x: body.position.x + direction * (collider.bounds.size().x * 0.5 + 6.0), ..body.position };
+        self.desktop.supports(body.position, collider) && !self.desktop.supports(ahead, collider)
     }
 
     pub(super) fn passenger(&mut self, rider: usize, support: Id) {
@@ -118,6 +119,7 @@ impl Scene {
     fn meet(&mut self, i: usize) {
         let body = &self.members[i].body;
         let origin = body.center();
+        let feet = body.position.y + body.collider().bounds.bottom;
         let curious = body.player.sprite.behavior.personality == Personality::Curious;
         let mut friend = None;
         let mut flyer = None;
@@ -144,7 +146,7 @@ impl Scene {
             // Transparent margins can overlap slightly while their feet share a ledge.
             let gap = distance - (body.size.x + other.size.x) * 0.5;
             if (-4.0..=54.0).contains(&gap)
-                && (body.position.y + body.size.y - other.position.y - other.size.y).abs() < 5.0
+                && (feet - (other.position.y + other.collider().bounds.bottom)).abs() < 5.0
                 && other.resting(self.tick)
                 && friend.is_none_or(|(_, nearest)| distance < nearest)
             {

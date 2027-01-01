@@ -3,6 +3,8 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::Shape;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Point {
     pub x: f64,
@@ -70,15 +72,44 @@ impl Rect {
         Point { x: point.x.clamp(self.left, self.right), y: point.y.clamp(self.top, self.bottom) }
     }
 
-    fn inset(mut self, size: Point) -> Self {
-        self.right = (self.right - size.x).max(self.left);
-        self.bottom = (self.bottom - size.y).max(self.top);
-        self
+    fn canvas(size: Point) -> Self {
+        Self { left: 0.0, top: 0.0, right: size.x, bottom: size.y }
+    }
+
+    pub fn size(self) -> Point {
+        Point { x: self.right - self.left, y: self.bottom - self.top }
+    }
+
+    // Legal canvas origins when the local collision bounds must fit inside this area.
+    fn inset(self, bounds: Rect) -> Self {
+        let left = self.left - bounds.left;
+        let top = self.top - bounds.top;
+        Self { left, top, right: (self.right - bounds.right).max(left), bottom: (self.bottom - bounds.bottom).max(top) }
     }
 
     fn distance_squared(self, point: Point) -> f64 {
         let nearest = self.clamp(point);
         (nearest.x - point.x).powi(2) + (nearest.y - point.y).powi(2)
+    }
+}
+
+// Terrain uses the pack's fixed rectangles, never its animated silhouette.
+// Open edges still wait for the whole canvas to leave the display.
+#[derive(Clone, Copy)]
+pub(crate) struct Collider<'a> {
+    canvas: Point,
+    pub bounds: Rect,
+    parts: &'a [Rect],
+}
+
+impl<'a> Collider<'a> {
+    pub fn new(canvas: Point, fixtures: Option<&'a Shape>) -> Self {
+        let bounds = fixtures.and_then(|shape| shape.bounds).unwrap_or_else(|| Rect::canvas(canvas));
+        Self { canvas, bounds, parts: fixtures.map_or(&[], |shape| &shape.parts) }
+    }
+
+    fn parts(&self) -> &[Rect] {
+        if self.parts.is_empty() { std::slice::from_ref(&self.bounds) } else { self.parts }
     }
 }
 
@@ -126,12 +157,29 @@ impl Edge {
         }
     }
 
+    // Offset of the face approaching this edge, then the start and length along it.
+    fn face(&self, part: Rect) -> (f64, f64, f64) {
+        match self.side {
+            Side::Left => (part.right, part.top, part.bottom - part.top),
+            Side::Right => (part.left, part.top, part.bottom - part.top),
+            Side::Top => (part.bottom, part.left, part.right - part.left),
+            Side::Bottom => (part.top, part.left, part.right - part.left),
+        }
+    }
+
+    fn supports(&self, at: Point, body: Collider<'_>) -> bool {
+        self.side == Side::Top
+            && body.parts().iter().any(|part| self.line == at.y + part.bottom && self.overlaps(at.x + part.left, part.right - part.left))
+    }
+
     // Test the span at the instant the approaching face crosses this edge.
-    fn crossing(&self, from: Point, to: Point, size: Point) -> Option<(f64, f64)> {
+    fn crossing(&self, from: Point, to: Point, part: Rect) -> Option<(f64, f64)> {
         use Side::*;
-        let (start, end, stop, along, slide, length) = match self.side {
-            Left | Right => (from.x, to.x, self.line - if self.side == Left { size.x } else { 0.0 }, from.y, to.y - from.y, size.y),
-            Top | Bottom => (from.y, to.y, self.line - if self.side == Top { size.y } else { 0.0 }, from.x, to.x - from.x, size.x),
+        let (face, offset, length) = self.face(part);
+        let stop = self.line - face;
+        let (start, end, along, slide) = match self.side {
+            Left | Right => (from.x, to.x, from.y + offset, to.y - from.y),
+            Top | Bottom => (from.y, to.y, from.x + offset, to.x - from.x),
         };
         let approaching = match self.side {
             Left | Top => start <= stop && end > stop,
@@ -155,15 +203,22 @@ pub(crate) struct MovingEdge {
 }
 
 impl MovingEdge {
-    pub fn push(&self, at: Point, size: Point, pass_sides: bool, target: &mut Point) {
+    pub fn push(&self, at: Point, body: Collider<'_>, pass_sides: bool, target: &mut Point) {
+        if pass_sides && matches!(self.edge.side, Side::Left | Side::Right) {
+            return;
+        }
+        for &part in body.parts() {
+            self.push_part(at, part, target);
+        }
+    }
+
+    fn push_part(&self, at: Point, part: Rect, target: &mut Point) {
         use Side::*;
         let edge = &self.edge;
-        let (face, along, length) = match edge.side {
-            Top => (at.y + size.y, at.x, size.x),
-            Bottom => (at.y, at.x, size.x),
-            Left | Right if pass_sides => return,
-            Left => (at.x + size.x, at.y, size.y),
-            Right => (at.x, at.y, size.y),
+        let (offset, start, length) = edge.face(part);
+        let (face, along) = match edge.side {
+            Top | Bottom => (at.y + offset, at.x + start),
+            Left | Right => (at.x + offset, at.y + start),
         };
         // Check overlap when the edge crosses the character, including diagonal moves.
         let travel = self.destination - edge.line;
@@ -180,11 +235,12 @@ impl MovingEdge {
             1.0
         };
         let line = if until >= 1.0 { self.destination } else { edge.line + travel * until };
+        let stop = line - offset;
         match edge.side {
-            Top => target.y = target.y.min(line - size.y),
-            Bottom => target.y = target.y.max(line),
-            Left => target.x = target.x.min(line - size.x),
-            Right => target.x = target.x.max(line),
+            Top => target.y = target.y.min(stop),
+            Bottom => target.y = target.y.max(stop),
+            Left => target.x = target.x.min(stop),
+            Right => target.x = target.x.max(stop),
         }
     }
 }
@@ -204,7 +260,7 @@ pub enum Gravity {
 /// What happens at an outer boundary of the connected displays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScreenEdges {
-    /// Keep the whole character on screen.
+    /// Bounce at the outer edges of the connected displays.
     #[default]
     Bounce,
     /// Wrap left and right. Online, keep a floor but allow throws up and drops below it.
@@ -267,7 +323,9 @@ impl Desktop {
 
     // Join only seams the entire sprite can cross. A bounding box around all displays would
     // let a character fall into an invisible gap in an L-shaped layout.
-    pub(crate) fn span(&self, position: Point, size: Point) -> Rect {
+    pub(crate) fn span(&self, origin: Point, body: Collider<'_>) -> Rect {
+        let position = Point { x: origin.x + body.bounds.left, y: origin.y + body.bounds.top };
+        let size = body.bounds.size();
         let center = Point { x: position.x + size.x / 2.0, y: position.y + size.y / 2.0 };
         let mut area = *self.areas.iter().min_by(|a, b| a.distance_squared(center).total_cmp(&b.distance_squared(center))).unwrap();
         loop {
@@ -289,12 +347,12 @@ impl Desktop {
         area
     }
 
-    pub(crate) fn limits(&self, position: Point, size: Point) -> Rect {
-        self.span(position, size).inset(size)
+    pub(crate) fn limits(&self, position: Point, body: Collider<'_>) -> Rect {
+        self.span(position, body).inset(body.bounds)
     }
 
-    pub(crate) fn drag_position(&self, target: Point, size: Point, fixed: bool) -> Point {
-        let bounds = if fixed { self.limits(target, size) } else { self.open_limits(target, size, 1.0) };
+    pub(crate) fn drag_position(&self, target: Point, body: Collider<'_>, fixed: bool) -> Point {
+        let bounds = if fixed { self.limits(target, body) } else { self.open_limits(target, body, 1.0) };
         bounds.clamp(target)
     }
 
@@ -306,28 +364,32 @@ impl Desktop {
         self.environment.edges == ScreenEdges::Wrap || (self.environment.online && self.environment.edges == ScreenEdges::WrapSides)
     }
 
-    pub(crate) fn travel_limits(&self, position: Point, size: Point) -> Rect {
-        self.open_limits(position, size, 0.0)
+    pub(crate) fn travel_limits(&self, position: Point, body: Collider<'_>) -> Rect {
+        self.open_limits(position, body, 0.0)
     }
 
     // A drag keeps the grabbed pixel on screen. Free travel can clear the edge.
-    fn open_limits(&self, position: Point, size: Point, visible: f64) -> Rect {
-        let mut bounds = self.limits(position, size);
-        if self.environment.edges != ScreenEdges::Bounce {
-            bounds.left -= size.x - visible;
-            bounds.right += size.x - visible;
+    fn open_limits(&self, position: Point, body: Collider<'_>, visible: f64) -> Rect {
+        let span = self.span(position, body);
+        let mut bounds = span.inset(body.bounds);
+        if self.environment.edges == ScreenEdges::Bounce {
+            return bounds;
         }
+        let size = body.canvas;
+        let canvas = span.inset(Rect::canvas(size));
+        bounds.left = canvas.left - size.x + visible;
+        bounds.right = canvas.right + size.x - visible;
         if self.vertical_exits() {
-            bounds.top -= size.y - visible;
-            bounds.bottom += size.y - visible;
+            bounds.top = canvas.top - size.y + visible;
+            bounds.bottom = canvas.bottom + size.y - visible;
         }
         bounds
     }
 
     // Translate the whole path, including the overshoot. Use the connected
     // span at the start of the step, even if the sprite finished in a gap.
-    pub(crate) fn wrap_offset(&self, from: Point, to: Point, size: Point) -> Option<Point> {
-        let bounds = self.travel_limits(from, size);
+    pub(crate) fn wrap_offset(&self, from: Point, to: Point, body: Collider<'_>) -> Option<Point> {
+        let bounds = self.travel_limits(from, body);
         let offset = |start, end, low, high| {
             if end <= low && end < start {
                 high - low
@@ -342,8 +404,8 @@ impl Desktop {
         (x != 0.0 || y != 0.0).then_some(Point { x, y })
     }
 
-    pub(crate) fn passage(&self, from: Point, size: Point, offset: Point) -> Passage {
-        let bounds = self.limits(from, size);
+    pub(crate) fn passage(&self, from: Point, body: Collider<'_>, offset: Point) -> Passage {
+        let bounds = self.span(from, body).inset(Rect::canvas(body.canvas));
         let split = |p: f64, low: f64, high: f64| {
             let fraction = if p < low {
                 0.0
@@ -384,7 +446,7 @@ impl Desktop {
             .iter()
             .filter(|r| r.right - r.left >= size.x && r.bottom - r.top >= size.y)
             .min_by(|a, b| edge(a).total_cmp(&edge(b)))?;
-        let dst = area.inset(size);
+        let dst = area.inset(Rect::canvas(size));
         Some(Point {
             x: dst.left + (dst.right - dst.left) * passage.fraction[0] + passage.extra[0],
             y: dst.top + (dst.bottom - dst.top) * passage.fraction[1] + passage.extra[1],
@@ -452,28 +514,27 @@ impl Desktop {
 
     // Only the outermost display can supply the floor. A taskbar on a shared
     // seam is still a ledge, with another local display beneath it.
-    fn work_area(&self, mut span: Rect, x: f64, width: f64) -> Rect {
-        if let Some((_, edge)) = self.taskbars.iter().find(|(bottom, edge)| *bottom == span.bottom && edge.overlaps(x, width)) {
-            span.bottom = edge.line;
-        }
-        span
+    fn taskbar(&self, span: Rect, x: f64, body: Collider<'_>) -> Option<&Edge> {
+        self.taskbars.iter().find_map(|(bottom, edge)| {
+            (*bottom == span.bottom && body.parts().iter().any(|part| edge.overlaps(x + part.left, part.right - part.left))).then_some(edge)
+        })
     }
 
-    pub(crate) fn on_floor(&self, at: Point, size: Point) -> bool {
+    pub(crate) fn on_floor(&self, at: Point, body: Collider<'_>) -> bool {
         if self.environment.edges == ScreenEdges::Wrap {
             return false;
         }
-        let span = self.span(at, size);
-        let feet = at.y + size.y;
-        feet == self.work_area(span, at.x, size.x).bottom || (!self.vertical_exits() && feet == span.bottom)
+        let span = self.span(at, body);
+        let bottom = at.y + body.bounds.bottom == span.bottom;
+        match self.taskbar(span, at.x, body) {
+            Some(edge) => edge.supports(at, body) || (bottom && !self.vertical_exits()),
+            None => bottom,
+        }
     }
 
-    pub(crate) fn supports(&self, at: Point, size: Point) -> bool {
-        let feet = at.y + size.y;
-        let span = self.vertical_exits().then(|| self.span(at, size));
-        self.surfaces(false).any(|edge| {
-            edge.side == Side::Top && edge.line == feet && edge.overlaps(at.x, size.x) && span.is_none_or(|area| edge.has_room(area, size))
-        })
+    pub(crate) fn supports(&self, at: Point, body: Collider<'_>) -> bool {
+        let span = self.vertical_exits().then(|| self.span(at, body));
+        self.surfaces(false).any(|edge| edge.supports(at, body) && span.is_none_or(|area| edge.has_room(area, body.bounds.size())))
     }
 
     // Match only continuously visible spans. Opening, uncovering or maximizing a window
@@ -511,20 +572,20 @@ impl Desktop {
     }
 
     // Only a crossing from outside is solid. Opening a window around a character cannot trap it.
-    pub(crate) fn sweep(&self, from: Point, target: Point, size: Point, ignore_windows: bool, pass_sides: bool) -> Point {
+    pub(crate) fn sweep(&self, from: Point, target: Point, body: Collider<'_>, ignore_windows: bool, pass_sides: bool) -> Point {
         use Side::*;
-        let span = self.span(from, size);
-        let bounds = span.inset(size);
+        let size = body.bounds.size();
+        let span = self.span(from, body);
+        let bounds = span.inset(body.bounds);
         let edges = self.environment.edges;
         let vertical = self.vertical_exits();
-        let work = self.work_area(span, from.x, size.x);
+        let taskbar = self.taskbar(span, from.x, body);
+        let work = Rect { bottom: taskbar.map_or(span.bottom, |edge| edge.line), ..span };
         let mut to = match edges {
             ScreenEdges::Bounce => bounds.clamp(target),
             ScreenEdges::WrapSides if !vertical => Point { x: target.x, y: target.y.clamp(bounds.top, bounds.bottom) },
             // With no taskbar, the screen edge itself catches ordinary falls.
-            ScreenEdges::WrapSides if work.bottom == span.bottom && from.y <= bounds.bottom => {
-                Point { x: target.x, y: target.y.min(bounds.bottom) }
-            }
+            ScreenEdges::WrapSides if taskbar.is_none() && from.y <= bounds.bottom => Point { x: target.x, y: target.y.min(bounds.bottom) },
             _ => target,
         };
         if (ignore_windows || self.edges.is_empty()) && self.taskbars.is_empty() {
@@ -544,10 +605,12 @@ impl Desktop {
                     continue;
                 }
                 let nearest = if wall { &mut x_hit } else { &mut y_hit };
-                if let Some(hit) = edge.crossing(start, to, size)
-                    && hit.0 < nearest.0
-                {
-                    *nearest = hit;
+                for &part in body.parts() {
+                    if let Some(hit) = edge.crossing(start, to, part)
+                        && hit.0 < nearest.0
+                    {
+                        *nearest = hit;
+                    }
                 }
             }
             let earliest = x_hit.0.min(y_hit.0);
